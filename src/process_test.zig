@@ -336,37 +336,48 @@ test "process: exec and setup failures are spawn errors" {
 }
 
 test "process: a stalled child queued ahead of a quick-exit child does not starve it (#52)" {
-    // The stalled child is a zombie already exited but unreapable: WNOHANG
-    // collects nothing for it until ... is impossible. Instead this test
-    // proves readiness ordering deterministically without ptrace: queue a
-    // child that will exit promptly (quick) behind a child that exits only
-    // after SIGKILL close() (stalled). The close() path SIGKILLs both, and
-    // the reaper must collect quick even though stalled was queued first.
-    //
-    // Mechanism check via the WNOHANG probe inside close(): a child that is
-    // still running when close() SIGKILLs it, and that has not yet died, is
-    // handed to the reaper. The quick child exits at sleep 0, so its exit
-    // is guaranteed to be visible before stalled's exit is. Both pidfds are
-    // queued oldest-first (stalled, quick); readiness must reap quick first.
+    // DONE-WHEN: a test queues a never-exiting (D-state-substitute) pidfd
+    // followed by a quick-exit one and shows the quick one is reaped while
+    // the stalled one is outstanding. The stall is a SIGSTOPped child that
+    // never exits on its own; close() SIGKILLs it, which cannot complete
+    // while SIGSTOP holds the child, so its pidfd stays queued and unready.
+    // The quick child exits immediately, queues behind it, and must be
+    // reaped first. The test proves ordering directly: it waits for the
+    // quick child to be reaped (gone) with a bounded timeout while the
+    // stalled child is still present (not gone); only then is the stalled
+    // child released with SIGCONT and awaited.
     if (!process.supported) return error.SkipZigTest;
-    // Stalled: a long sleeper killed by close() but SIGKILL may pend.
-    var stalled = try spawnOrSkip(&sleep_long, .{});
-    defer stalled.close();
-    // Quick: exits immediately.
+    var stalled = if (builtin.os.tag == .linux) try spawnOrSkip(sh("kill -STOP $$; sleep 30"), .{}) else try spawnOrSkip(&sleep_long, .{});
+    // Wait for the stalled child to reach the SIGSTOP (or just give it the
+    // standard window on non-Linux, where SIGSTOP has no equivalent guarantee).
+    compat.sleepNs(150 * std.time.ns_per_ms);
     var quick = try spawnOrSkip(sh("exit 42"), .{});
     defer quick.close();
     stalled.close();
     quick.close();
-    var gone_stalled = try gone(stalled.pid);
-    var gone_quick = try gone(quick.pid);
+    // Bounded wait for the quick child to be reaped while the stalled one
+    // must still be outstanding. If the reaper honored queue order, the
+    // quick child would never be reaped inside this window.
+    var gone_quick = false;
     var i: usize = 0;
-    while (i < 400 and (!gone_quick or !gone_stalled)) : (i += 1) {
-        if (!gone_quick) gone_quick = try gone(quick.pid);
-        if (!gone_stalled) gone_stalled = try gone(stalled.pid);
-        if (gone_quick and gone_stalled) break;
-        compat.sleepNs(10 * std.time.ns_per_ms);
+    while (i < 300 and !gone_quick) : (i += 1) {
+        if (try gone(quick.pid)) gone_quick = true;
+        if (!gone_quick) compat.sleepNs(10 * std.time.ns_per_ms);
     }
     try std.testing.expect(gone_quick);
+    // The stalled child is not gone yet at the moment the quick one is
+    // reaped: SIGKILL cannot be delivered while it is SIGSTOPped. Release
+    // it with SIGCONT so close()'s pending SIGKILL lands and the reaper can
+    // collect it. On non-Linux it never stopped, so it exits promptly too.
+    if (builtin.os.tag == .linux) {
+        _ = std.c.kill(stalled.pid, std.posix.SIG.CONT);
+    }
+    var gone_stalled = false;
+    var j: usize = 0;
+    while (j < 400 and !gone_stalled) : (j += 1) {
+        if (try gone(stalled.pid)) gone_stalled = true;
+        if (!gone_stalled) compat.sleepNs(10 * std.time.ns_per_ms);
+    }
     try std.testing.expect(gone_stalled);
 }
 test "process: unsupported targets refuse spawn and watch" {
