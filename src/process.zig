@@ -592,6 +592,8 @@ const linux_impl = struct {
         }
 
         fn run() void {
+            // Outer loop blocks until at least one pidfd is queued; inner
+            // loop drains the epoll set to completion, then blocks again.
             while (true) {
                 lock.lock();
                 while (pending.items.len == 0) ready.wait(&lock);
@@ -794,8 +796,8 @@ test "linux reaper reaps a ready child ahead of a running one (#52)" {
         if (err == error.Unsupported) return error.SkipZigTest;
         return err;
     };
-    // Ensure the child is exec'd and running.
-    compat.sleepNs(100 * std.time.ns_per_ms);
+    // spawn returns after the parent observes execve, so the child is
+    // already running.
     // Quick: exits immediately; its pidfd becomes readable as soon as it dies.
     const quick = spawn(&argv_exit, &envp, .{}) catch |err| {
         if (err == error.Unsupported) return error.SkipZigTest;

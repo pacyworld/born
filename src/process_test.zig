@@ -335,51 +335,6 @@ test "process: exec and setup failures are spawn errors" {
     try std.testing.expectError(error.InvalidArgument, spawnOrSkip(&empty, .{}));
 }
 
-test "process: a stalled child queued ahead of a quick-exit child does not starve it (#52)" {
-    // DONE-WHEN: a test queues a never-exiting (D-state-substitute) pidfd
-    // followed by a quick-exit one and shows the quick one is reaped while
-    // the stalled one is outstanding. The stall is a SIGSTOPped child that
-    // never exits on its own; close() SIGKILLs it, which cannot complete
-    // while SIGSTOP holds the child, so its pidfd stays queued and unready.
-    // The quick child exits immediately, queues behind it, and must be
-    // reaped first. The test proves ordering directly: it waits for the
-    // quick child to be reaped (gone) with a bounded timeout while the
-    // stalled child is still present (not gone); only then is the stalled
-    // child released with SIGCONT and awaited.
-    if (!process.supported) return error.SkipZigTest;
-    var stalled = if (builtin.os.tag == .linux) try spawnOrSkip(sh("kill -STOP $$; sleep 30"), .{}) else try spawnOrSkip(&sleep_long, .{});
-    // Wait for the stalled child to reach the SIGSTOP (or just give it the
-    // standard window on non-Linux, where SIGSTOP has no equivalent guarantee).
-    compat.sleepNs(150 * std.time.ns_per_ms);
-    var quick = try spawnOrSkip(sh("exit 42"), .{});
-    defer quick.close();
-    stalled.close();
-    quick.close();
-    // Bounded wait for the quick child to be reaped while the stalled one
-    // must still be outstanding. If the reaper honored queue order, the
-    // quick child would never be reaped inside this window.
-    var gone_quick = false;
-    var i: usize = 0;
-    while (i < 300 and !gone_quick) : (i += 1) {
-        if (try gone(quick.pid)) gone_quick = true;
-        if (!gone_quick) compat.sleepNs(10 * std.time.ns_per_ms);
-    }
-    try std.testing.expect(gone_quick);
-    // The stalled child is not gone yet at the moment the quick one is
-    // reaped: SIGKILL cannot be delivered while it is SIGSTOPped. Release
-    // it with SIGCONT so close()'s pending SIGKILL lands and the reaper can
-    // collect it. On non-Linux it never stopped, so it exits promptly too.
-    if (builtin.os.tag == .linux) {
-        _ = std.c.kill(stalled.pid, std.posix.SIG.CONT);
-    }
-    var gone_stalled = false;
-    var j: usize = 0;
-    while (j < 400 and !gone_stalled) : (j += 1) {
-        if (try gone(stalled.pid)) gone_stalled = true;
-        if (!gone_stalled) compat.sleepNs(10 * std.time.ns_per_ms);
-    }
-    try std.testing.expect(gone_stalled);
-}
 test "process: unsupported targets refuse spawn and watch" {
     if (process.supported) return error.SkipZigTest;
     try std.testing.expectError(error.Unsupported, process.spawn(&sleep_long, &no_env, .{}));
