@@ -494,8 +494,9 @@ child.close();
   status is already available. A still-exiting child's pidfd goes to a lazily
   spawned detached reaper thread. If that thread cannot be spawned or its
   queue cannot allocate space, `close` itself falls back to a blocking reap;
-  it is therefore not unconditionally nonblocking. The reaper drains
-  oldest-first, so one stalled exit delays later entries (#52). Loop code
+  it is therefore not unconditionally nonblocking. The reaper owns an epoll
+  set of the queued pidfds and reaps whichever child is readable, so a
+  stalled exit does not delay unrelated queued children. Loop code
   should `child.kill(sig)`, wait for the exit event, then `purgeFd` and `close`,
   which keeps reaping on the spot.
 - **kill** signals through the descriptor, so it never reaches a recycled

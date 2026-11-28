@@ -77,10 +77,10 @@ or its queue cannot allocate space, the handoff fails and `Child.close` itself
 performs the blocking reap. Thus close normally avoids waiting for a running
 child, but it is not unconditionally nonblocking.
 
-The detached reaper consumes its queue oldest-first with blocking waits. One
-child whose exit stalls therefore delays every later queued pidfd, a known
-head-of-line limitation tracked as
-[#52](https://pacyworld.dev/pacyworld/born/issues/52). On its first reaper
+The detached reaper owns an internal epoll set over the queued pidfds.
+Each pidfd is readable once its child exits, so the reaper reaps whichever
+child is ready instead of the oldest-queued one; entries never starve
+(the set is drained to completion per wake). On its first reaper
 handoff after a fork, a child process discards inherited pending queue entries
 before starting its own reaper: those pidfds name children of the parent,
 which the forked child cannot reap.
