@@ -13,7 +13,7 @@ into a concrete event.
 | `aarch64-macos` | kqueue | tested on macOS 26 arm64; see runtime evidence |
 | `x86_64-macos` | kqueue | **compile-only, not tested on hardware** |
 | `x86_64-windows-gnu` | IOCP | original backend in production since 2026-08 |
-| `x86_64-netbsd` | kqueue | tested on NetBSD 10.1 amd64 (manual host); timers need NetBSD 10.0 or newer |
+| `x86_64-netbsd` | kqueue | tested on NetBSD 10.1 amd64 (manual host); nanosecond timers need NetBSD 10.0 or newer |
 | `x86_64-openbsd` | kqueue | **compile-only, not tested on hardware**; nanosecond timers need OpenBSD 7.4 or newer |
 
 These are exactly the `supported_targets` in `build.zig`, checked by CI.
