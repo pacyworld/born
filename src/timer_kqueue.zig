@@ -214,8 +214,8 @@ pub const State = struct {
 /// Stages the timer for the next wait(). `after_ns` is nanoseconds; above
 /// `timer_after_ns_max` is InvalidArgument. A zero one-shot arms one
 /// nanosecond (NetBSD rejects a zero interval with EINVAL). The absolute
-/// deadline is tracked
-/// on the monotonic clock; the first arm is at most `State.cap_ns` and
+/// deadline is tracked on the monotonic clock; the first arm is at most
+/// `State.cap_ns` and
 /// `observe` re-arms the remainder until the deadline. Allocation happens up
 /// front, so OutOfMemory leaves the port unchanged. A kernel refusal of the
 /// EV_ADD arrives at wait() as Event{ .err, .err_no } with the timer's udata.
@@ -225,8 +225,7 @@ pub fn add(port: *EvPort, id: u32, udata: ?*anyopaque, after_ns: u64, mode: Time
     // EVFILT_TIMER rejects a zero interval on NetBSD: the kernel reports the
     // arm back as an EV_ERROR (EINVAL) event and the timer never exists.
     // Arm the smallest representable delay instead, which is due at the next
-    // wait() and fires exactly once for `.once`. FreeBSD accepts zero;
-    // NetBSD rejects it.
+    // wait() and fires exactly once for `.once`.
     const armed_ns = @max(after_ns, 1);
     const now: u64 = blk: {
         if (builtin.is_test) {
