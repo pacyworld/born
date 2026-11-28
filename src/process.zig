@@ -504,19 +504,30 @@ const linux_impl = struct {
     /// A lazily spawned detached thread that reaps children whose pidfds a
     /// caller closed while they still ran. Close normally avoids blocking a
     /// loop thread; failure to spawn the thread or queue a pidfd falls back
-    /// to a blocking reap in the caller. The list is protected by the mutex;
-    /// page_allocator is thread-safe.
-    /// Known limitation (#52): pidfds are reaped oldest-first with a
-    /// blocking waitid, so a child whose exit stalls (D-state, a large
-    /// exit_mmap) delays later entries until it finishes.
+    /// to a blocking reap in the caller. Queued pidfds live in an epoll set
+    /// inside the reaper; a pidfd is readable once its child exits, so the
+    /// reaper reaps whichever child is ready instead of waiting on the
+    /// oldest-queued one. Entries never starve: the epoll set is drained to
+    /// completion each wake, and pidfds registered while a drain is in
+    /// progress are added to the same set and serviced in a later wake.
     const reaper = struct {
         var lock: compat.Mutex = .{};
         var ready: compat.Condition = .{};
         var pending: std.ArrayList(i32) = .empty;
+        var ep_fd: i32 = -1;
         var started = false;
         /// Pid of the process the running thread belongs to; a fork keeps
         /// `started` but not the thread.
         var owner: i32 = 0;
+
+        fn removePending(fd: i32) void {
+            for (pending.items, 0..) |pfd, i| {
+                if (pfd == fd) {
+                    _ = pending.orderedRemove(i);
+                    return;
+                }
+            }
+        }
 
         /// Moves the pidfd to the reaper; false (and the caller keeps it)
         /// only when spawning the thread or queuing the fd fails.
@@ -528,8 +539,15 @@ const linux_impl = struct {
                 // In a forked child the reaper thread does not exist; the
                 // inherited pidfds refer to children of the parent, which a
                 // restarted reaper could never wait on. Discard them.
-                for (pending.items) |pfd| compat.close(pfd);
+                for (pending.items) |pfd| {
+                    if (ep_fd != -1) _ = linux.epoll_ctl(ep_fd, linux.EPOLL.CTL_DEL, pfd, null);
+                    compat.close(pfd);
+                }
                 pending.clearRetainingCapacity();
+                if (ep_fd != -1) {
+                    compat.close(ep_fd);
+                    ep_fd = -1;
+                }
                 started = false;
             }
             if (!started) {
@@ -548,7 +566,23 @@ const linux_impl = struct {
                 owner = me;
                 started = true;
             }
+            if (ep_fd == -1) {
+                const rc = linux.epoll_create1(linux.EPOLL.CLOEXEC);
+                if (compat.linuxErrno(rc) != .SUCCESS) return false;
+                ep_fd = @intCast(rc);
+            }
             pending.append(std.heap.page_allocator, fd) catch return false;
+            // Registration happens before the pidfd becomes visible to the
+            // reaper; on refusal the caller owns the fd again.
+            var ev: linux.epoll_event = .{ .events = linux.EPOLL.IN, .data = .{ .fd = fd } };
+            switch (compat.linuxErrno(linux.epoll_ctl(ep_fd, linux.EPOLL.CTL_ADD, fd, &ev))) {
+                .SUCCESS => {},
+                .EXIST => {}, // already registered: same fd identity
+                else => {
+                    removePending(fd);
+                    return false;
+                },
+            }
             ready.signal();
             return true;
         }
@@ -557,11 +591,54 @@ const linux_impl = struct {
             while (true) {
                 lock.lock();
                 while (pending.items.len == 0) ready.wait(&lock);
-                const fd = pending.orderedRemove(0);
+                const fd = ep_fd;
                 lock.unlock();
-                var info: linux.siginfo_t = undefined;
-                while (compat.linuxErrno(compat.waitid(.PIDFD, fd, &info, linux.W.EXITED)) == .INTR) {}
-                compat.close(fd);
+                if (fd == -1) continue;
+                var events: [64]linux.epoll_event = undefined;
+                // Block indefinitely for any queued child; a newly queued
+                // pidfd's exit wakes this same set (pidfds are
+                // level-triggered: readable while the process is a zombie).
+                while (true) {
+                    const n = linux.epoll_wait(fd, &events, @intCast(events.len), -1);
+                    switch (compat.linuxErrno(n)) {
+                        .SUCCESS => {},
+                        .INTR => continue,
+                        else => break,
+                    }
+                    if (n == 0) continue;
+                    for (events[0..n]) |ev| {
+                        lock.lock();
+                        removePending(ev.data.fd);
+                        lock.unlock();
+                        // Reap, then unregister. waitid reports the status;
+                        // a child still exiting (SIGKILL pending) may look
+                        // alive to WNOHANG, so fall back to a blocking
+                        // waitid to avoid a pidfd lingering readable forever
+                        // and wedging the reaper on a dead child.
+                        var info: linux.siginfo_t = undefined;
+                        const werr: linux.E = while (true) {
+                            const r = compat.waitid(.PIDFD, ev.data.fd, &info, linux.W.EXITED | linux.W.NOHANG);
+                            if (compat.linuxErrno(r) == .INTR) continue;
+                            break compat.linuxErrno(r);
+                        };
+                        if (werr == .SUCCESS and info.fields.common.first.piduid.pid == 0) {
+                            // Child still exiting: block until reaped. The
+                            // reaper exists to avoid loop-thread stalls; a
+                            // detached background thread blocking here is
+                            // exactly its job.
+                            while (true) {
+                                const r = compat.waitid(.PIDFD, ev.data.fd, &info, linux.W.EXITED);
+                                if (compat.linuxErrno(r) == .INTR) continue;
+                                break;
+                            }
+                        }
+                        _ = linux.epoll_ctl(fd, linux.EPOLL.CTL_DEL, ev.data.fd, null);
+                        compat.close(ev.data.fd);
+                    }
+                    // Loop back to epoll_wait: drain to completion, then
+                    // block again. A pidfd registered mid-drain is already
+                    // in the set and its exit wakes this wait.
+                }
             }
         }
     };

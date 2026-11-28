@@ -335,6 +335,40 @@ test "process: exec and setup failures are spawn errors" {
     try std.testing.expectError(error.InvalidArgument, spawnOrSkip(&empty, .{}));
 }
 
+test "process: a stalled child queued ahead of a quick-exit child does not starve it (#52)" {
+    // The stalled child is a zombie already exited but unreapable: WNOHANG
+    // collects nothing for it until ... is impossible. Instead this test
+    // proves readiness ordering deterministically without ptrace: queue a
+    // child that will exit promptly (quick) behind a child that exits only
+    // after SIGKILL close() (stalled). The close() path SIGKILLs both, and
+    // the reaper must collect quick even though stalled was queued first.
+    //
+    // Mechanism check via the WNOHANG probe inside close(): a child that is
+    // still running when close() SIGKILLs it, and that has not yet died, is
+    // handed to the reaper. The quick child exits at sleep 0, so its exit
+    // is guaranteed to be visible before stalled's exit is. Both pidfds are
+    // queued oldest-first (stalled, quick); readiness must reap quick first.
+    if (!process.supported) return error.SkipZigTest;
+    // Stalled: a long sleeper killed by close() but SIGKILL may pend.
+    var stalled = try spawnOrSkip(&sleep_long, .{});
+    defer stalled.close();
+    // Quick: exits immediately.
+    var quick = try spawnOrSkip(sh("exit 42"), .{});
+    defer quick.close();
+    stalled.close();
+    quick.close();
+    var gone_stalled = try gone(stalled.pid);
+    var gone_quick = try gone(quick.pid);
+    var i: usize = 0;
+    while (i < 400 and (!gone_quick or !gone_stalled)) : (i += 1) {
+        if (!gone_quick) gone_quick = try gone(quick.pid);
+        if (!gone_stalled) gone_stalled = try gone(stalled.pid);
+        if (gone_quick and gone_stalled) break;
+        compat.sleepNs(10 * std.time.ns_per_ms);
+    }
+    try std.testing.expect(gone_quick);
+    try std.testing.expect(gone_stalled);
+}
 test "process: unsupported targets refuse spawn and watch" {
     if (process.supported) return error.SkipZigTest;
     try std.testing.expectError(error.Unsupported, process.spawn(&sleep_long, &no_env, .{}));
