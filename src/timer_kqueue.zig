@@ -215,10 +215,10 @@ pub const State = struct {
 /// `timer_after_ns_max` is InvalidArgument. A zero one-shot arms one
 /// nanosecond (NetBSD rejects a zero interval with EINVAL). The absolute
 /// deadline is tracked on the monotonic clock; the first arm is at most
-/// `State.cap_ns` and
-/// `observe` re-arms the remainder until the deadline. Allocation happens up
-/// front, so OutOfMemory leaves the port unchanged. A kernel refusal of the
-/// EV_ADD arrives at wait() as Event{ .err, .err_no } with the timer's udata.
+/// `State.cap_ns` and `observe` re-arms the remainder until the deadline.
+/// Allocation happens up front, so OutOfMemory leaves the port unchanged.
+/// A kernel refusal of the EV_ADD arrives at wait() as Event{ .err, .err_no }
+/// with the timer's udata.
 pub fn add(port: *EvPort, id: u32, udata: ?*anyopaque, after_ns: u64, mode: TimerMode) TimerError!void {
     if (after_ns > timer_after_ns_max) return TimerError.InvalidArgument;
     if (mode == .repeat and after_ns == 0) return TimerError.InvalidArgument;
