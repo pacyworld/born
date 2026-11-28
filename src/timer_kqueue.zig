@@ -212,7 +212,9 @@ pub const State = struct {
 };
 
 /// Stages the timer for the next wait(). `after_ns` is nanoseconds; above
-/// `timer_after_ns_max` is InvalidArgument. The absolute deadline is tracked
+/// `timer_after_ns_max` is InvalidArgument. A zero one-shot arms one
+/// nanosecond (NetBSD rejects a zero interval with EINVAL). The absolute
+/// deadline is tracked
 /// on the monotonic clock; the first arm is at most `State.cap_ns` and
 /// `observe` re-arms the remainder until the deadline. Allocation happens up
 /// front, so OutOfMemory leaves the port unchanged. A kernel refusal of the
@@ -220,6 +222,12 @@ pub const State = struct {
 pub fn add(port: *EvPort, id: u32, udata: ?*anyopaque, after_ns: u64, mode: TimerMode) TimerError!void {
     if (after_ns > timer_after_ns_max) return TimerError.InvalidArgument;
     if (mode == .repeat and after_ns == 0) return TimerError.InvalidArgument;
+    // EVFILT_TIMER rejects a zero interval on NetBSD: the kernel reports the
+    // arm back as an EV_ERROR (EINVAL) event and the timer never exists.
+    // Arm the smallest representable delay instead, which is due at the next
+    // wait() and fires exactly once for `.once`. FreeBSD accepts zero;
+    // NetBSD rejects it.
+    const armed_ns = @max(after_ns, 1);
     const now: u64 = blk: {
         if (builtin.is_test) {
             if (port.timers.test_now) |t| break :blk t;
@@ -235,7 +243,7 @@ pub fn add(port: *EvPort, id: u32, udata: ?*anyopaque, after_ns: u64, mode: Time
         .deadline_ns = now +| after_ns,
         .period_ns = if (mode == .repeat) after_ns else 0,
     };
-    port.stageRaw(change(id, EV_ADD | EV_ONESHOT, udata, @min(after_ns, port.timers.cap_ns)));
+    port.stageRaw(change(id, EV_ADD | EV_ONESHOT, udata, @min(armed_ns, port.timers.cap_ns)));
 }
 
 /// Stages EV_DELETE for a live id; anything else is a no-op. If the
