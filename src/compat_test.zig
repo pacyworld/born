@@ -355,6 +355,31 @@ test "kqueue returns a native descriptor on kqueue targets" {
     compat.close(fd);
 }
 
+test "compat.kevent applies a change and harvests its event" {
+    switch (native_os) {
+        .freebsd, .netbsd, .openbsd, .macos => {},
+        else => return error.SkipZigTest,
+    }
+    const kq = try compat.kqueue();
+    defer compat.close(kq);
+    const fds = try compat.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
+    defer compat.close(fds[0]);
+    defer compat.close(fds[1]);
+    _ = try compat.write(fds[1], "x");
+
+    var add = std.mem.zeroes(compat.Kevent);
+    add.ident = @intCast(fds[0]);
+    add.filter = std.c.EVFILT.READ;
+    add.flags = std.c.EV.ADD;
+    const changes = [1]compat.Kevent{add};
+    var harvested: [1]compat.Kevent = undefined;
+    const zero: compat.timespec = .{ .sec = 0, .nsec = 0 };
+    const rc = compat.kevent(kq, &changes, &harvested, &zero);
+    try testing.expectEqual(@as(c_int, 1), rc);
+    try testing.expectEqual(@as(usize, @intCast(fds[0])), harvested[0].ident);
+    try testing.expectEqual(std.c.EVFILT.READ, harvested[0].filter);
+}
+
 test "monotonic time and sleep advance without wall-clock assumptions" {
     const before = try compat.monotonicNs();
     compat.sleepNs(2 * std.time.ns_per_ms);

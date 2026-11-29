@@ -13,12 +13,11 @@
 //! reference to a running process kills it with SIGKILL and init collects
 //! it. Born never calls a wait function on kqueue.
 //!
-//! State tracks watched descriptors and marks only adds included in each
-//! submitted prefix, so `unwatch` stages EV_DELETE only for a marked add and
-//! drops a still-staged add instead. Adds left for a later wait stay
-//! unflushed. Deliveries for a descriptor that is no longer watched (a delete
-//! that could not be staged) are suppressed, as is the ENOENT of a delete
-//! that found no knote.
+//! State tracks watched descriptors. The value is true once a wait has
+//! submitted the add, so `unwatch` stages EV_DELETE only for a submitted add
+//! and drops a still-staged one instead. Deliveries for a descriptor that is
+//! no longer watched (a delete that could not be staged) are suppressed, as
+//! is the ENOENT of a delete that found no knote.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -38,7 +37,6 @@ const NOTE_EXIT: u32 = 0x80000000;
 
 const EV_ADD = std.c.EV.ADD;
 const EV_DELETE = std.c.EV.DELETE;
-const EV_ERROR = if (@hasDecl(std.c.EV, "ERROR")) std.c.EV.ERROR else 0x4000;
 const ENOENT = @intFromEnum(compat.E.NOENT);
 
 /// Per-port watch bookkeeping, a field of EvPort (`processes`).
@@ -46,14 +44,11 @@ pub const State = struct {
     /// Watched descriptors; the value is true after a wait() includes the add
     /// in its submitted prefix.
     live: std.AutoHashMapUnmanaged(c_int, bool) = .empty,
-    /// Descriptors whose add is staged and has not been attempted.
-    unflushed: std.ArrayList(c_int) = .empty,
 
     /// Frees bookkeeping; EvPort closes the kqueue separately, dropping its
     /// knotes. Process descriptors and children remain caller-owned.
     pub fn deinit(self: *State, port: *EvPort) void {
         self.live.deinit(port.alloc);
-        self.unflushed.deinit(port.alloc);
         self.* = .{};
     }
 };
@@ -68,12 +63,8 @@ pub fn watch(port: *EvPort, fd: c_int, udata: ?*anyopaque) ProcessError!void {
     if (fd < 0) return ProcessError.BadHandle;
     const st = &port.processes;
     port.changes.ensureUnusedCapacity(port.alloc, 1) catch return ProcessError.OutOfMemory;
-    st.unflushed.ensureUnusedCapacity(port.alloc, 1) catch return ProcessError.OutOfMemory;
     const gop = st.live.getOrPut(port.alloc, fd) catch return ProcessError.OutOfMemory;
-    if (!gop.found_existing) {
-        gop.value_ptr.* = false;
-        st.unflushed.appendAssumeCapacity(fd);
-    }
+    if (!gop.found_existing) gop.value_ptr.* = false;
     port.stageRaw(change(fd, EV_ADD, udata));
 }
 
@@ -83,7 +74,6 @@ pub fn watch(port: *EvPort, fd: c_int, udata: ?*anyopaque) ProcessError!void {
 pub fn unwatch(port: *EvPort, fd: c_int) void {
     if (!have_procdesc) return;
     const kv = port.processes.live.fetchRemove(fd) orelse return;
-    removeUnflushed(port, fd);
     purgeStaged(port, fd);
     if (kv.value) port.stageRaw(change(fd, EV_DELETE, null));
 }
@@ -93,20 +83,17 @@ pub fn unwatch(port: *EvPort, fd: c_int) void {
 pub fn purge(port: *EvPort, fd: c_int) void {
     if (!have_procdesc) return;
     _ = port.processes.live.remove(fd);
-    removeUnflushed(port, fd);
 }
 
 /// wait() hook after every kevent attempt, including a failed one. Marks only
 /// process adds actually included in the submitted prefix. Other change kinds
 /// and adds left for a later wait do not affect process bookkeeping.
 pub fn flushed(port: *EvPort, submitted: []const Kevent) void {
+    if (!have_procdesc) return;
     for (submitted) |kev| {
         if (kev.filter != EVFILT_PROCDESC or (kev.flags & EV_ADD) == 0) continue;
         const fd = std.math.cast(c_int, kev.ident) orelse continue;
-        if (port.processes.live.getPtr(fd)) |in_kernel| {
-            in_kernel.* = true;
-            removeUnflushed(port, fd);
-        }
+        if (port.processes.live.getPtr(fd)) |in_kernel| in_kernel.* = true;
     }
 }
 
@@ -114,24 +101,12 @@ pub fn flushed(port: *EvPort, submitted: []const Kevent) void {
 /// a refused add ends the watch.
 pub fn observe(port: *EvPort, kev: Kevent) bool {
     const fd = std.math.cast(c_int, kev.ident) orelse return true;
-    if ((kev.flags & EV_ERROR) != 0) {
+    if ((kev.flags & kq.EV_ERROR) != 0) {
         if (kev.data == ENOENT) return false;
         _ = port.processes.live.remove(fd);
         return true;
     }
     return port.processes.live.remove(fd);
-}
-
-fn removeUnflushed(port: *EvPort, fd: c_int) void {
-    const st = &port.processes;
-    var i: usize = 0;
-    while (i < st.unflushed.items.len) {
-        if (st.unflushed.items[i] == fd) {
-            _ = st.unflushed.swapRemove(i);
-        } else {
-            i += 1;
-        }
-    }
 }
 
 fn purgeStaged(port: *EvPort, fd: c_int) void {
@@ -162,6 +137,16 @@ fn change(fd: c_int, flags: @FieldType(Kevent, "flags"), udata: ?*anyopaque) Kev
 const testing = std.testing;
 const process = @import("process.zig");
 
+/// Watched descriptors whose add no wait has submitted yet.
+fn unsubmitted(port: *const EvPort) usize {
+    var n: usize = 0;
+    var it = port.processes.live.valueIterator();
+    while (it.next()) |submitted| {
+        if (!submitted.*) n += 1;
+    }
+    return n;
+}
+
 test "process_kqueue: unwatch before a wait drops the staged add" {
     if (!have_procdesc) return error.SkipZigTest;
     var port = try EvPort.init(testing.allocator);
@@ -174,14 +159,14 @@ test "process_kqueue: unwatch before a wait drops the staged add" {
     try testing.expectEqual(@as(usize, 1), port.changes.items.len);
     unwatch(&port, 900);
     try testing.expectEqual(@as(usize, 0), port.changes.items.len);
-    try testing.expectEqual(@as(usize, 0), port.processes.unflushed.items.len);
+    try testing.expectEqual(@as(usize, 0), unsubmitted(&port));
     try testing.expect(!port.processes.live.contains(900));
 
-    // Re-watching after a cancelled add cannot leave stale unflushed state.
+    // Re-watching after a cancelled add cannot leave stale unsubmitted state.
     try watch(&port, 900, &tag);
-    try testing.expectEqual(@as(usize, 1), port.processes.unflushed.items.len);
+    try testing.expectEqual(@as(usize, 1), unsubmitted(&port));
     try testing.expectEqual(@as(usize, 1), try port.wait(&events, 0));
-    try testing.expectEqual(@as(usize, 0), port.processes.unflushed.items.len);
+    try testing.expectEqual(@as(usize, 0), unsubmitted(&port));
 }
 
 test "process_kqueue: purgeFd drops staged add state" {
@@ -191,14 +176,14 @@ test "process_kqueue: purgeFd drops staged add state" {
     var tag: u8 = 1;
     try watch(&port, 900, &tag);
     port.purgeFd(900);
-    try testing.expectEqual(@as(usize, 0), port.processes.unflushed.items.len);
+    try testing.expectEqual(@as(usize, 0), unsubmitted(&port));
     try testing.expectEqual(@as(usize, 0), port.changes.items.len);
 
     try watch(&port, 900, &tag);
     var events: [1]kq.Event = undefined;
     try testing.expectEqual(@as(usize, 1), try port.wait(&events, 0));
     try testing.expect(events[0].err and events[0].udata == @as(?*anyopaque, &tag));
-    try testing.expectEqual(@as(usize, 0), port.processes.unflushed.items.len);
+    try testing.expectEqual(@as(usize, 0), unsubmitted(&port));
 }
 
 test "process_kqueue: mixed changes do not count as process adds" {
@@ -214,14 +199,14 @@ test "process_kqueue: mixed changes do not count as process adds" {
 
     flushed(&port, port.changes.items[0..1]);
     _ = port.changes.orderedRemove(0);
-    try testing.expectEqual(@as(usize, 1), port.processes.unflushed.items.len);
+    try testing.expectEqual(@as(usize, 1), unsubmitted(&port));
     try testing.expect(!port.processes.live.get(fds[0]).?);
 
     var event: [1]kq.Event = undefined;
 
     try testing.expectEqual(@as(usize, 1), try port.wait(&event, 0));
     try testing.expect(event[0].err and event[0].udata == @as(?*anyopaque, &tag));
-    try testing.expectEqual(@as(usize, 0), port.processes.unflushed.items.len);
+    try testing.expectEqual(@as(usize, 0), unsubmitted(&port));
 }
 
 test "process_kqueue: a refused add is an error event and ends the watch" {
@@ -264,17 +249,17 @@ test "process_kqueue: bounded submissions mark only attempted adds" {
     try watch(&port, fds[0], &tags[0]);
     try watch(&port, fds[1], &tags[1]);
     try watch(&port, child.handle, &tags[2]);
-    try testing.expectEqual(@as(usize, 3), port.processes.unflushed.items.len);
+    try testing.expectEqual(@as(usize, 3), unsubmitted(&port));
 
     var event: [1]kq.Event = undefined;
     try testing.expectEqual(@as(usize, 1), try port.wait(&event, 0));
     try testing.expect(event[0].err and event[0].udata == @as(?*anyopaque, &tags[0]));
-    try testing.expectEqual(@as(usize, 2), port.processes.unflushed.items.len);
+    try testing.expectEqual(@as(usize, 2), unsubmitted(&port));
     try testing.expect(!port.processes.live.get(fds[1]).?);
 
     try testing.expectEqual(@as(usize, 1), try port.wait(&event, 0));
     try testing.expect(event[0].err and event[0].udata == @as(?*anyopaque, &tags[1]));
-    try testing.expectEqual(@as(usize, 1), port.processes.unflushed.items.len);
+    try testing.expectEqual(@as(usize, 1), unsubmitted(&port));
 
     // The short-lived child may exit before or after its add is submitted.
     if (try port.wait(&event, 1000) == 1) {
@@ -284,7 +269,7 @@ test "process_kqueue: bounded submissions mark only attempted adds" {
         try testing.expectEqual(@as(usize, 1), try port.wait(&event, 1000));
         try testing.expect(event[0].exited and event[0].udata == @as(?*anyopaque, &tags[2]));
     }
-    try testing.expectEqual(@as(usize, 0), port.processes.unflushed.items.len);
+    try testing.expectEqual(@as(usize, 0), unsubmitted(&port));
 }
 
 test "process_kqueue: allocation failure in watch leaves the port unchanged" {

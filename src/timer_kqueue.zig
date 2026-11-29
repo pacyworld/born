@@ -31,7 +31,7 @@
 //! existing knote keeps the flags it was created with (FreeBSD
 //! kqueue_register updates only udata, data and fflags), so a mode change
 //! would not take, and the delete also discards an unharvested firing of
-//! the old timer.
+//! the existing timer.
 //!
 //! Timer units (sys/event.h, EVFILT_TIMER fflags). born passes nanoseconds
 //! via NOTE_NSECONDS where the target's header defines it; a target without
@@ -58,11 +58,7 @@
 //!
 //! Per-platform arm cap (`State.cap_ns`), the largest delay the kernel
 //! converts exactly, verified against kernel source:
-//!   FreeBSD: half the sbintime seconds range (~34 years). timer2sbintime
-//!            converts exactly below SBT_MAX (~68 years), but filt_timerstart
-//!            adds the current uptime (next = to + sbinuptime()); a value at
-//!            SBT_MAX overflows that add, wraps into the past and fires at
-//!            once. Half the range leaves headroom for any uptime below it.
+//!   FreeBSD: half the sbintime seconds range (~34 years); see `freebsd_cap_ns`.
 //!   macOS:   derived from mach_timebase_info at init. The kernel computes
 //!            (ns/1e9)*divisor + (ns%1e9)*divisor/1e9 with divisor =
 //!            floor(1e9*denom/numer) ticks/sec (osfmk/arm/rtclock.c; Intel is
@@ -76,9 +72,7 @@
 //!            24.8 days at hz 1000), which would fire early; staying below
 //!            INT_MAX keeps the conversion exact.
 //! A failed sysctl/timebase read falls back to a one-hour cap, below every
-//! supported kernel's representable maximum. Every port arms at the real
-//! platform cap; only the multi-re-arm tests lower their own port's cap to
-//! 2 ms so a short deadline spans several internal re-arms.
+//! supported kernel's representable maximum.
 //!
 //! A re-arm staged in a batch that also delivers events is submitted on the
 //! caller's next wait(), so that chunk fires late by the caller's processing
@@ -97,8 +91,6 @@ const timer_after_ns_max = kq.timer_after_ns_max;
 const EV_ADD = std.c.EV.ADD;
 const EV_DELETE = std.c.EV.DELETE;
 const EV_ONESHOT = std.c.EV.ONESHOT;
-// Zig 0.15 omits ERROR on NetBSD (sys/event.h); same value as evport_kqueue.zig.
-const EV_ERROR = if (@hasDecl(std.c.EV, "ERROR")) std.c.EV.ERROR else 0x4000;
 const ENOENT = @intFromEnum(compat.E.NOENT);
 
 /// NOTE_NSECONDS value per target, or null where sys/event.h does not define
@@ -266,7 +258,7 @@ pub fn cancel(port: *EvPort, id: u32) void {
 /// delete that found no knote. May set kev.data to the delivered period
 /// count. A clock failure stashes WaitFailed and keeps the timer armed.
 pub fn observe(port: *EvPort, kev: *Kevent) bool {
-    if ((kev.flags & EV_ERROR) != 0) return kev.data != ENOENT;
+    if ((kev.flags & kq.EV_ERROR) != 0) return kev.data != ENOENT;
     const id = std.math.cast(u32, kev.ident) orelse return true;
     const entry = port.timers.live.getPtr(id) orelse return true;
     const now: u64 = blk: {
@@ -736,7 +728,7 @@ test "timer_kqueue: other change errors still surface" {
     defer port.deinit();
     var tag: u8 = 1;
     var kev = change(4, EV_ADD, &tag, 0);
-    kev.flags = EV_ERROR;
+    kev.flags = kq.EV_ERROR;
     kev.data = @intFromEnum(compat.E.INVAL);
     try testing.expect(observe(&port, &kev));
     kev.data = ENOENT;
