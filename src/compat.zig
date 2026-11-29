@@ -21,6 +21,13 @@ const has_new_signal_type = builtin.zig_version.minor >= 16;
 /// deprecated `std.builtin.OptimizeMode.Debug` alias both fail there.
 pub const is_debug: bool = if (builtin.zig_version.minor >= 17) builtin.mode == .debug else builtin.mode == .Debug;
 
+/// Whether debug assertions are active in this build (Debug and ReleaseSafe,
+/// not ReleaseFast/ReleaseSmall).
+pub const asserts_active: bool = if (builtin.zig_version.minor >= 17)
+    builtin.mode == .debug or builtin.mode == .safe
+else
+    builtin.mode == .Debug or builtin.mode == .ReleaseSafe;
+
 /// Returns an empty `std.EnumSet(E)` on every supported toolchain.
 pub fn emptyEnumSet(comptime Enum: type) std.EnumSet(Enum) {
     if (@hasDecl(std.EnumSet(Enum), "empty")) return .empty;
