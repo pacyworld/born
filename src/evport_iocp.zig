@@ -231,10 +231,10 @@ pub const EvPort = struct {
     /// Harvest one batch of completions in one GetQueuedCompletionStatusEx
     /// call. `timeout_ms` must be null or nonnegative; a negative value
     /// returns error.InvalidArgument before the empty-slice shortcut or any
-    /// syscall. null blocks until a
-    /// completion, zero harvests without blocking, and positive values wait
-    /// that many milliseconds. Internal posts go to their kind's harvest,
-    /// which may emit several events or none, so wait can return zero before
+    /// syscall. null blocks until a completion, zero harvests without
+    /// blocking, and positive values wait that many milliseconds. Internal
+    /// posts go to their kind's harvest, which may emit several events or
+    /// none, so wait can return zero before
     /// its timeout.
     pub fn wait(self: *EvPort, events: []Event, timeout_ms: ?i32) WaitError!usize {
         if (timeout_ms) |t| {

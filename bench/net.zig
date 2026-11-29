@@ -1,4 +1,4 @@
-//! born.io network-client echo benchmark (P5.3, review 619 should-fix 6).
+//! born.io network-client echo benchmark.
 //! Built only by `zig build bench-net` on Zig >= 0.16; it is not part of
 //! `test`, `test-bin` or `check-targets`.
 //!

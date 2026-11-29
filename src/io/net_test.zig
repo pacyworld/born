@@ -1,4 +1,4 @@
-//! Network-route tests for the born.io shim (P5.3, Option B client path).
+//! Network-route tests for the born.io shim.
 //!
 //! These exercise the Born evented network client family: IP and pathname Unix
 //! connect, stream read/write (partial, vectored, splat, EOF, reset), close,
@@ -138,7 +138,7 @@ test "network route constructs with the Born network vtable and deinits" {
 }
 
 test "TCP client consumer runs on Born: per-route counters prove the reactor path" {
-    // Done-when evidence (should-fix 4): a real client exchange through the
+    // A real client exchange through the
     // high-level Stream reader/writer, asserting Born connect/read/write
     // completions are non-zero and the Threaded-forward counters stay zero (the
     // provenance gate never forwarded a Born-owned handle). The fixture peer is
@@ -367,7 +367,7 @@ test "Unix connect to a missing pathname surfaces the coarse ConnectFailed row" 
     // lastErrno() accessor). The coarse map surfaces the ConnectFailed row:
     // Unexpected on 0.16, ConnectionRefused on 0.17. Threaded itself maps
     // ENOENT to FileNotFound; that distinction is the documented loss of the
-    // coarse map (design section 8), not a silent fallback.
+    // coarse map, not a silent fallback.
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var path_buf: [128]u8 = undefined;
@@ -448,10 +448,10 @@ test "read returns a partial count and EOF is zero bytes" {
 }
 
 test "try-before-park: two small reads drain one larger peer write" {
-    // Review-168 contract: the first small read fills its iovec and completes
+    // The first small read fills its iovec and completes
     // with bytes still queued; the second read's try-first readNb drains the
     // remainder without a fresh readiness event. A mutation that arms-and-parks
-    // without the try-first attempt strands the second read (born#103 shape).
+    // without the try-first attempt strands the second read (#103 shape).
     if (builtin.single_threaded) return error.SkipZigTest;
     const io = try initNetIo();
     defer born_io.deinit(io);
@@ -632,7 +632,7 @@ test "close retires a pending Born read as Unexpected, not Canceled" {
 
     // Park a Born read, then close the socket from another thread: the close
     // kills the socket's route, so the pending read retires route_dead and
-    // surfaces Unexpected, never the caller's Canceled (#106, section 4.5).
+    // surfaces Unexpected, never the caller's Canceled (#106).
     // Close itself completes (infallible).
     var outcome: std.atomic.Value(u32) = .init(0); // 0 pending, 1 unexpected, 2 other
     var parked = std.atomic.Value(u32).init(0);
@@ -1108,9 +1108,9 @@ test "deinit with two parked Born reads retires them and drains promptly" {
     // Required 2 (the Windows multi-socket deinit drain): two Born sockets with
     // parked reads open at deinit. deinit stops the loop, retires the reads as
     // canceled, and drains every completion before freeing the socket state.
-    // On Windows the old polled drain could swallow a sibling's completion; the
-    // two-phase exit drain frees both promptly. All platforms: deinit returns
-    // promptly and both readers observe cancellation.
+    // On Windows a per-socket polled drain can swallow a sibling's completion;
+    // the two-phase exit drain frees both promptly. All platforms: deinit
+    // returns promptly and both readers observe cancellation.
     if (builtin.single_threaded) return error.SkipZigTest;
     const io = try initNetIo();
     var fixture: Io.Threaded = Io.Threaded.init(std.testing.allocator, .{});

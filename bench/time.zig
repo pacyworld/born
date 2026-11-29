@@ -7,11 +7,10 @@
 //!
 //! Measures the all-Threaded baseline's sleep family: sequential sleep
 //! latency and concurrent sleep throughput, each with per-operation latency
-//! percentiles. The Born time route was retired (#101): a blocking sleep
-//! routed through the loop cost two cross-thread hops and bought nothing, so
-//! `sleep`, `now` and `clockResolution` always delegate to Threaded. This
-//! bench records the baseline that route was compared against; the measured
-//! findings are summarized in bench/README.md. `--instances N` spreads the
+//! percentiles. born.io has no time route: `sleep`, `now` and
+//! `clockResolution` always delegate to Threaded. This bench records the
+//! baseline; the measured findings are summarized in bench/README.md.
+//! `--instances N` spreads the
 //! sleepers over N port/instance pairs (the thread-per-core deployment
 //! shape); the default is one instance. The measurement clock is Born's
 //! monotonic clock (CLOCK_MONOTONIC / QPC), independent of the interface

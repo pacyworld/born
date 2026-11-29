@@ -1,4 +1,4 @@
-//! Process-route tests for the born.io shim (P5.4, Option B).
+//! Process-route tests for the born.io shim.
 //!
 //! These exercise the Born evented process family on FreeBSD and Linux:
 //! spawn/wait/kill through process descriptors / pidfds, PATH resolution, the
@@ -760,8 +760,8 @@ test "canceled wait abandons the child: running, stdio closed, id null, Canceled
     try expectEqual(@as(?Io.File, null), child.stdout);
     try expectEqual(@as(?Io.File, null), child.stderr);
     try std.posix.kill(pid, @enumFromInt(0));
-    // The wait thunk's cancel path closed the pipe parent end (review R1):
-    // the descriptor is no longer open.
+    // The wait thunk's cancel path closes the pipe parent end: the
+    // descriptor is no longer open.
     try expect(std.c.fcntl(stdout_fd, std.c.F.GETFD) == -1);
 
     // The loop reaps the abandoned child when its exit arrives (still watched).

@@ -1,4 +1,4 @@
-// Born-owned born#133 regression test (no vendored counterpart; added to the
+// Born-owned regression test for #133 (no vendored counterpart; added to the
 // generated e2e tree by generateE2eTree and imported by the born-owned
 // all_tests.zig override).
 //

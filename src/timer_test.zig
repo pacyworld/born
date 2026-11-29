@@ -237,7 +237,7 @@ test "timer: a sub-millisecond deadline is honored and never fires early" {
     var port = try born.EvPort.init(alloc);
     defer port.deinit();
     var a: u8 = 0;
-    // 500 us: below the old millisecond floor. The backend takes nanoseconds,
+    // 500 us exercises sub-millisecond arming. The backend takes nanoseconds,
     // so this is armed as-is; the kernel rounds up to its own resolution.
     const delay_ns: u64 = 500_000;
     const armed = try compat.monotonicNs();
@@ -272,7 +272,7 @@ test "timer: the kernel accepts the ceiling and a 60-day deadline" {
     // latch into a canceled sleep), and must not fire early. wait(…, 0)
     // submits the staged arm on kqueue and harvests any refusal on every
     // backend; a real window then proves no wrapped near-zero deadline fires
-    // at once. 60 days exceeds the old u32-ms ceiling (~49.7 days); the
+    // at once. 60 days exceeds a u32-millisecond ceiling (~49.7 days); the
     // ceiling itself is ~292 years. Each backend arms at most its kernel's
     // exact conversion cap and re-arms the remainder internally, so even a
     // value no kernel can represent in one shot never fires early.

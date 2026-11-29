@@ -1,5 +1,5 @@
 //! Windows AFD terminal-error compensation for the Zig 0.16.0 threaded route
-//! (born#126): upstream 0.16.0 collapses most non-SUCCESS AFD statuses to
+//! (#126): upstream 0.16.0 collapses most non-SUCCESS AFD statuses to
 //! error.Unexpected. Every AFD ioctl here runs through the Threaded vtable's
 //! `operate` with `.device_io_control` (nonblocking), inheriting std's APC
 //! submission, alertable wait, cancel and drain. A zero-length AFD SEND probe

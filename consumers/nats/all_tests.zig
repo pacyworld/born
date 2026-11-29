@@ -1,8 +1,7 @@
 // Born-owned override of the vendored tests/all_tests.zig (upstream pin
 // b8ffdd9), compiled in its place by generateE2eTree; the vendored original
-// stays byte-identical for provenance and hash verification (same carry-in 4
-// pattern as utils.zig and pending_msgs_test.zig). Difference from upstream:
-// imports the born-owned born#133 deadline regression test
+// stays byte-identical for provenance and hash verification. Difference from
+// upstream: imports the born-owned deadline regression test for #133
 // (tests/deadline_133_test.zig, an e2e_extra with no vendored counterpart).
 // All other imports and the lifecycle hooks are unchanged.
 

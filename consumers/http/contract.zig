@@ -1,4 +1,4 @@
-// Born-owned std.http.Client contract suite (design 7.3, adjudicated Q2).
+// Born-owned std.http.Client contract suite.
 // std.http.Client has no upstream test suite on 0.16.0/0.17.1, so this is a
 // born-owned contract suite, not an upstream port. Cross-Io proof: the
 // CLIENT runs on born.io (Client.io = std.testing.io, assigned per test by
