@@ -91,10 +91,7 @@ const Ino = @FieldType(compat.FileStat, "ino");
 ///     relative to the pinned directory before the descriptor closes, while
 ///     the socket keeps the inode alive, so the pair cannot have been reused).
 ///
-/// Removal is relative to `dir_fd`, the parent directory opened at listen
-/// time, so a parent-directory swap cannot redirect it. Within that directory
-/// the identity check and unlink are separate operations: the parent must be
-/// writable only by trusted users (see the module documentation).
+/// Removal is relative to `dir_fd` (see the module comment).
 ///
 /// If the unlink fails (permissions changed), the file stays as a stale
 /// socket that the next openUnix with `unlink_stale` replaces.
@@ -134,13 +131,10 @@ pub const ListenerState = struct {
         // and closed only by the defer above, so unlinkat never sees a bad fd.
         defer self.path_len = 0;
         if (std.c.getpid() != self.pid) return;
-        // Identity not yet recorded: bind just created the file under the
-        // trusted-parent precondition, so remove it without an identity check.
-        if (!self.identity_known) {
-            compat.unlinkat(self.dir_fd, self.path(), 0) catch {};
-            return;
-        }
-        if (!self.ownsPath()) return;
+        // Until the post-bind stat records the identity, the file is the one
+        // bind just created (trusted-parent precondition): remove it unchecked.
+        if (self.identity_known and !self.ownsPath()) return;
+        // A failed unlink leaves a stale socket for the next openUnix to replace.
         compat.unlinkat(self.dir_fd, self.path(), 0) catch {};
     }
 

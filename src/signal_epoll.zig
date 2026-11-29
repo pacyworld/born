@@ -143,6 +143,8 @@ pub fn harvest(port: *EvPort, out: []Event) usize {
     const st = &port.signals;
     if (st.fd == -1) return 0;
     const watched_count = st.watched.count();
+    // With a slot for every watched signal a full batch cannot overrun `out`.
+    const fits_all = out.len >= watched_count;
     var buf: [8]Siginfo = undefined;
     var n: usize = 0;
     var narrowed = false;
@@ -157,10 +159,9 @@ pub fn harvest(port: *EvPort, out: []Event) usize {
             }
             narrowed = true;
         }
-        // A batch may hold any watched signal, so it is read only while
-        // every signal not yet emitted still has a slot; otherwise one
-        // record per read keeps a new signal from overrunning `out`.
-        const batch: usize = if (narrowed or out.len - n >= watched_count - n) buf.len else 1;
+        // Once narrowed, or when every watched signal fits, read a full
+        // batch; otherwise one record cannot overrun `out`.
+        const batch: usize = if (narrowed or fits_all) buf.len else 1;
         const rc = linux.read(st.fd, @ptrCast(&buf), batch * @sizeOf(Siginfo));
         switch (compat.linuxErrno(rc)) {
             .SUCCESS => {},
