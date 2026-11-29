@@ -351,11 +351,15 @@ fn connectRefused(how: Pair.Connect) !void {
     pair.client.deinit();
     pair.connected = false;
     pair.expect_connect_err = true;
-    // XNU drops a SYN to a bound, non-listening port instead of sending RST,
-    // so Darwin frees the port and connects to a closed one. Other targets
-    // keep the reservation: Windows refusal timing needs it, and it keeps the
-    // port from being reused.
-    if (builtin.os.tag.isDarwin()) {
+    // XNU and NetBSD drop a SYN to a bound, non-listening port instead of
+    // answering RST. On NetBSD (tcpdump on lo0, 2026-11-28): SYN sent, SYN
+    // retransmitted after ~6 s, no reply, SO_ERROR stays 0 through the whole
+    // 10 s probe window; an unbound port answers RST and SO_ERROR reads
+    // 61/ECONNREFUSED. Freeing the reservation makes the probe port unbound
+    // on those targets, so the peer answers RST and the connect surfaces
+    // refusal immediately. Other targets keep the reservation: Windows
+    // refusal timing needs it, and it keeps the port from being reused.
+    if (builtin.os.tag.isDarwin() or builtin.os.tag == .netbsd) {
         compat.close(refused_socket);
         reserved = false;
     }

@@ -97,8 +97,10 @@ pub const Signal = types.Signal;
 pub const TimerMode = types.TimerMode;
 pub const timer_after_ns_max = types.timer_after_ns_max;
 
-/// SystemResources: kqueue, the EVFILT_USER add, or the wake pipe was
-/// refused. OutOfMemory: the wake-pipe registration could not be staged.
+/// SystemResources: kqueue, the EVFILT_USER add, or the wake pipe (including
+/// its read-filter registration) was refused. Kqueue init allocates no
+/// memory and never returns OutOfMemory; the member is shared with the
+/// other backends.
 pub const InitError = types.InitError;
 /// A stashed allocation failure is reported as OutOfMemory; kernel
 /// rejections of staged changes arrive as Event.err instead.
@@ -177,16 +179,30 @@ pub const EvPort = struct {
             .signals = signal_kqueue.State.init(alloc),
         };
         if (!have_user) {
-            self.monitorRead(self.wake_r, @as(?*anyopaque, &wake_sentinel));
-            if (self.pending_error != null) {
-                // The wake pipe is unmonitored: a port without reliable
-                // cross-thread wakeup must not escape init. Free the
-                // bookkeeping; the errdefers close the kqueue and pipe ends.
+            // Apply the wake-pipe read registration immediately instead of
+            // staging it. NetBSD has no EVFILT_USER, so the wake read knote
+            // is an EVFILT_READ, like any other monitorRead; a staged
+            // registration would sit in the first 64-entry changelist chunk
+            // ahead of the caller's rejected changes and defer two of them
+            // into the second chunk. Kqueue init allocates nothing, so a
+            // refused registration fails the whole construction.
+            self.registerImmediate(self.wake_r, @as(?*anyopaque, &wake_sentinel)) catch {
                 self.changes.deinit(alloc);
-                return InitError.OutOfMemory;
-            }
+                return InitError.SystemResources;
+            };
         }
         return self;
+    }
+
+    /// Register the wake pipe's read filter immediately instead of staging it
+    /// through the wait() changelist. NetBSD/OpenBSD have no EVFILT_USER, so
+    /// the plain EVFILT_READ add applies with no eventlist, the same shape as
+    /// kevent1; if the kernel refuses it the whole init fails instead of
+    /// running with an unmonitored pipe. Applied now rather than staged, so
+    /// the first wait's changelist contains only the caller's staged changes.
+    fn registerImmediate(self: *EvPort, fd: Handle, udata: ?*anyopaque) error{KeventFailed}!void {
+        var kev = change(fd, EVFILT_READ, EV_ADD | EV_CLEAR, udata);
+        kevent1(self.kq, &kev) catch return error.KeventFailed;
     }
 
     /// Apply one change immediately (one-time setup and the wake trigger;
@@ -736,9 +752,10 @@ test "kqueue: null timeout submits readiness beyond the eventlist cap" {
 test "kqueue: allocation failure is reported by the next wait, once" {
     var port = try EvPort.init(std.testing.allocator);
     defer port.deinit();
-    // Submit init's staged wake registration (pipe targets), then force
-    // the next stage to allocate: drop the changelist buffer and switch
-    // to an allocator that fails on its first allocation.
+    // The init-time wake registration is applied immediately on pipe
+    // targets, so the first wait() has no staged change to submit. Force the
+    // next stage to allocate: drop the changelist buffer and switch to an
+    // allocator that fails on its first allocation.
     var events: [1]Event = undefined;
     try std.testing.expectEqual(@as(usize, 0), try port.wait(&events, 0));
     port.changes.clearAndFree(port.alloc);
@@ -755,22 +772,58 @@ test "kqueue: allocation failure is reported by the next wait, once" {
     try std.testing.expectEqual(@as(usize, 0), try port.wait(&events, 0));
 }
 
-test "kqueue: init fails when the wake-pipe registration cannot be staged" {
+test "kqueue: pipe-wake init registers the wake knote before the first wait" {
     if (have_user) return error.SkipZigTest;
-    // fail_index 0: init's wake-pipe monitorRead append fails. Init must
-    // fail, not construct a port whose wake pipe is unmonitored.
-    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
-    try std.testing.expectError(Error.OutOfMemory, EvPort.init(failing.allocator()));
-    // Complete cleanup: no leaked bookkeeping.
-    try std.testing.expectEqual(@as(usize, 0), failing.allocated_bytes);
-
-    // A retry constructs a working port whose pipe wake delivers an event.
+    // EVFILT_READ add applied at init, not staged through wait(). A staged
+    // registration would occupy a changelist slot in the first 64-entry
+    // batch, ahead of the caller's rejected changes, and defer two of them
+    // into the second chunk. The immediate apply leaves the first batch to
+    // the caller's changes; the kernel apply must take effect with no staged
+    // change remaining.
     var port = try EvPort.init(std.testing.allocator);
     defer port.deinit();
+    try std.testing.expectEqual(@as(usize, 0), port.changes.items.len);
+
     port.wake();
     var events: [1]Event = undefined;
     try std.testing.expectEqual(@as(usize, 1), try port.wait(&events, 1000));
     try std.testing.expect(events[0].wake);
+}
+
+test "kqueue: one successful staged change ahead of rejections is preserved" {
+    // Proof for the 65-rejections case on every kqueue target: stage one
+    // successful EV_ADD (a pipe read end) ahead of 65 rejected EV_ADDs
+    // (closed descriptors). Born splits the changelist into 64-entry
+    // chunks, so the first wait submits the successful add and 63 rejections
+    // and the second wait submits the remaining two; all 65 rejections must
+    // arrive.
+    var port = try EvPort.init(std.testing.allocator);
+    defer port.deinit();
+    const ap = try compat.pipe2(PIPE2_FLAGS);
+    defer compat.close(ap[0]);
+    defer compat.close(ap[1]);
+    var closed: [65]Handle = undefined;
+    for (&closed) |*fd| fd.* = try compat.open("/dev/null", .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
+    for (closed) |fd| compat.close(fd);
+    var pipe_tag: u8 = 0;
+    var tags: [65]u8 = @splat(0);
+    port.monitorRead(ap[0], &pipe_tag);
+    for (&closed, 0..) |fd, i| port.monitorRead(fd, &tags[i]);
+
+    var events: [64]Event = undefined;
+    var total_err: usize = 0;
+    const n1 = try port.wait(&events, 0);
+    for (events[0..n1]) |ev| {
+        try std.testing.expect(ev.err);
+        total_err += 1;
+    }
+    const n2 = try port.wait(&events, 0);
+    for (events[0..n2]) |ev| {
+        try std.testing.expect(ev.err);
+        total_err += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 65), total_err);
+    try std.testing.expectEqual(@as(usize, 0), port.changes.items.len);
 }
 
 test "kqueue: socket read readiness + EV_CLEAR edge semantics" {
