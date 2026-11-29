@@ -1,13 +1,13 @@
-// Born-owned test runner for the P5.5 proof consumers (design section 6).
+// Born-owned test runner for the proof consumers.
 // Adaptation of upstream nats test_runner.zig: keeps std_options, LogCapture,
 // setup/teardown name-prefix handling, the per-test leak check and the
 // slow-test tracker; replaces upstream's per-test Threaded io_instance
-// reinit with a FRESH born-backed Io assigned to the facade's writable
-// std.testing.io, for setup/teardown tests too (review 192 carry-in 6).
+// reinit with a fresh born-backed Io assigned to the facade's writable
+// std.testing.io, for setup/teardown tests too.
 // Prints the born-format summary CI greps for, a networkStats route-evidence
-// line, and enforces the route-proof pass/fail gate (review 192 carry-in 1)
-// both suite-wide and per test: threaded read/write is attributed to the
-// named vendored fixture-server tests only (review 665 R3).
+// line, and enforces the route-proof pass/fail gate both suite-wide and per
+// test: threaded read/write is attributed to the named vendored
+// fixture-server tests only.
 //
 // In your build.zig, specify this custom test runner:
 // const tests = b.addTest(.{
@@ -20,8 +20,8 @@ pub const std_options = std.Options{
         .{ .scope = .websocket, .level = .warn },
     },
     .logFn = customLogFn,
-    // The HTTP contract suite is plain-HTTP only (design 7.3), consistent
-    // with nats use_tls = false; compiling TLS out keeps the client's
+    // The HTTP contract suite is plain-HTTP only, consistent with nats
+    // use_tls = false; compiling TLS out keeps the client's
     // TLS-only fields void on both toolchains.
     .http_disable_tls = true,
 };
@@ -37,7 +37,7 @@ const Allocator = std.mem.Allocator;
 
 const is_017 = builtin.zig_version.minor >= 17;
 
-// 80 '=' characters; array multiplication (**) was removed in Zig 0.17.
+// 80 '=' characters; array multiplication (**) is absent in Zig 0.17.
 const BORDER = "================================================================================";
 
 // Log capture for suppressing logs in passing tests.
@@ -112,8 +112,8 @@ const TestIo = struct {
         self.tio = try born_io.io(.{
             .allocator = gpa,
             .capabilities = .{
-                // Time/file/process stay Threaded (design section 1); the
-                // baseline leg routes network to Threaded as well.
+                // Time/file/process stay Threaded; the baseline leg routes
+                // network to Threaded as well.
                 .network = if (consumer_options.born_network) .born_evented else .threaded,
             },
         });
@@ -145,12 +145,11 @@ const Totals = struct {
 
 // Vendored e2e tests that run fake servers via listen/accept on
 // std.testing.io (keepalive_test's SilentServer, reconnect_limits_test's
-// FlakyServer). The shim's adjudicated client-only profile (P5.3 Option B)
-// routes listen/accept to Threaded, so reads/writes on those Threaded-owned
-// fixture handles forward and count. Only these tests may move threaded
-// read/write on a born e2e leg; any other test doing so is a consumer
-// delegation and fails (review 665 R3). Names as builtin.test_functions
-// reports them.
+// FlakyServer). The shim's client-only profile routes listen/accept to
+// Threaded, so reads/writes on those Threaded-owned fixture handles forward
+// and count. Only these tests may move threaded read/write on a born e2e
+// leg; any other test doing so is a consumer delegation and fails. Names as
+// builtin.test_functions reports them.
 const fixture_threaded_tests = [_][]const u8{
     "keepalive_test.test.stale connection detected on unresponsive server",
     "reconnect_limits_test.test.handshake failures count against max_reconnect",
@@ -164,8 +163,8 @@ fn fixtureThreadedAllowed(name: []const u8) bool {
     return false;
 }
 
-/// Per-test route attribution (review 665 R3). Each test runs on a fresh
-/// born reactor, so its networkStats are exactly its own traffic (plus its
+/// Per-test route attribution. Each test runs on a fresh born reactor, so
+/// its networkStats are exactly its own traffic (plus its
 /// per-test setup, which shares the io). threaded_connect is never allowed;
 /// threaded read/write only in the named fixture-server tests. Returns the
 /// failure reason, or null.
@@ -178,10 +177,10 @@ fn testRouteProof(s: born_io.NetworkStats, name: []const u8) ?[]const u8 {
     return "threaded read/write nonzero outside the fixture-server tests";
 }
 
-/// Route-proof gate (review 192 carry-in 1, design section 6). Born counters
-/// increment only on Born-route completions; the baseline-vtable forwards do
-/// not increment threaded counters, so born connect > 0 is positive proof
-/// the reactor served the traffic. Returns the failure reason, or null.
+/// Route-proof gate. Born counters increment only on Born-route completions;
+/// the baseline-vtable forwards do not increment threaded counters, so born
+/// connect > 0 is positive proof the reactor served the traffic. Returns the
+/// failure reason, or null.
 ///
 /// Consumer sockets (nats client, std.http.Client) are created only by
 /// connect, so threaded_connect == 0 proves no consumer connect was
@@ -189,12 +188,11 @@ fn testRouteProof(s: born_io.NetworkStats, name: []const u8) ?[]const u8 {
 /// silently forward (provenance gate). The nats-e2e suite additionally
 /// carries fixture-side threaded read/write: the vendored keepalive and
 /// reconnect_limits tests run fake servers via listen/accept on
-/// std.testing.io, and the shim's adjudicated client-only profile (P5.3
-/// Option B) routes listen/accept to Threaded, so reads/writes on those
-/// Threaded-owned handles forward and count. That is fixture traffic, not
-/// consumer traffic; the vendored bytes cannot be changed (carry-in 4).
-/// testRouteProof attributes that allowance per test, so a consumer
-/// read/write delegation in any other e2e test still fails the leg.
+/// std.testing.io, and the shim's client-only profile routes listen/accept
+/// to Threaded, so reads/writes on those Threaded-owned handles forward and
+/// count. That is fixture traffic, not consumer traffic; the vendored bytes
+/// cannot be changed. testRouteProof attributes that allowance per test, so
+/// a consumer read/write delegation in any other e2e test still fails the leg.
 fn routeProof(t: *const Totals) ?[]const u8 {
     if (consumer_options.born_network) {
         if (t.threaded_connect != 0)
@@ -253,8 +251,8 @@ pub fn main(init: std.process.Init) !void {
     defer env.deinit(gpa);
 
     // e2e only: hand the pinned nats-server binary path and the process
-    // environment to the fixture facade before any test runs (born#110 W1,
-    // born#124). The facade spawns this exact absolute path with an explicit
+    // environment to the fixture facade before any test runs (#110, #124).
+    // The facade spawns this exact absolute path with an explicit
     // child environ_map; unit and http never read it. The import is
     // comptime-dead outside the e2e suite, so those roots need no consumer_env
     // module.
@@ -280,7 +278,7 @@ pub fn main(init: std.process.Init) !void {
 
     Printer.fmt("\r\x1b[0K", .{}); // beginning of line and clear to end of line
 
-    // Global setup, each on its own fresh born io (carry-in 6).
+    // Global setup, each on its own fresh born io.
     for (builtin.test_functions) |t| {
         if (isSetup(t)) {
             var test_io: TestIo = .{};
@@ -428,7 +426,7 @@ pub fn main(init: std.process.Init) !void {
             Printer.status(.fail, "\n{s}\n\"{s}\" - route proof: {s}\n{s}\n", .{ BORDER, friendly_name, reason, BORDER });
         }
         // A leaking or delegating test counts once, as a failure, never also
-        // as a pass or skip (review 665 N2/R3).
+        // as a pass or skip.
         const runner_fail = leaked or delegation != null;
 
         var fail_err: ?anyerror = null;
@@ -499,7 +497,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    // Global teardown, each on its own fresh born io (carry-in 6).
+    // Global teardown, each on its own fresh born io.
     for (builtin.test_functions) |t| {
         if (isTeardown(t)) {
             var test_io: TestIo = .{};
@@ -525,8 +523,8 @@ pub fn main(init: std.process.Init) !void {
     }
 
     // Evaluate the route gate before the summary so the printed verdict
-    // covers the whole leg (review 665 R4). The summary, networkStats and
-    // route-proof lines are plain text (no ANSI): the CI jobs grep them
+    // covers the whole leg. The summary, networkStats and route-proof lines
+    // are plain text (no ANSI): the CI jobs grep them
     // anchored.
     const gate = routeProof(&totals);
     const leg_ok = fail == 0 and gate == null;

@@ -1,4 +1,4 @@
-//! born.io process-route benchmark (P5.4). Built only by `zig build
+//! born.io process-route benchmark. Built only by `zig build
 //! bench-process` on Zig >= 0.16; it is not part of `test`, `test-bin` or
 //! `check-targets`. Driver and acceptance rule: bench/quiet.sh.
 //!

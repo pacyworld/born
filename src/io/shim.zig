@@ -64,7 +64,7 @@
 //!   loop retires everything and exits; later submits are rejected.
 //! - Deployment is thread-per-core: one port and one instance per core.
 //!
-//! ## Process route (P5.4)
+//! ## Process route
 //!
 //! With `capabilities.process = .born_evented` on FreeBSD or Linux,
 //! `processSpawn`, `childWait` and `childKill` run on Born's reactor through
@@ -76,11 +76,11 @@
 //! registered and shim-owned until kill or deinit), and an uncancelable kill
 //! drain (caller SIGTERM, then watch teardown, platform reap, descriptor
 //! close and slot release on the loop). The caller's `Child` fields are the
-//! sole owners of the parent pipe ends after spawn returns (review R1); the
-//! wait/kill thunks close and null them on the caller thread, never the
-//! loop. One `proc_queue` mutex
-//! protects the submission queue, the proc-op slot table and the child
-//! registry (pid map plus non-moving chunks). `proc_udata_bit` (bit 16) tags
+//! sole owners of the parent pipe ends after spawn returns; the
+//! wait/kill thunks close and null them on the caller thread, never the loop.
+//! One `proc_queue` mutex protects the submission queue, the proc-op slot
+//! table and the child registry (pid map plus non-moving chunks).
+//! `proc_udata_bit` (bit 16) tags
 //! child-registry udata so a failed registration (no filter information)
 //! routes to the child registry instead of the socket registry.
 
@@ -206,7 +206,7 @@ pub const network_stats_enabled: bool = io_options.network_stats;
 const Provenance = enum { born };
 
 /// Born-level outcome of a network operation, set by the loop and mapped to a
-/// declared std error by the thunk (section 8 coarse mapping). Synthetic tags
+/// declared std error by the thunk. Synthetic tags
 /// disambiguate outcomes that share a Born error name (e.g. setup vs mid-connect
 /// `SocketError`).
 const NetError = enum {
@@ -359,7 +359,7 @@ const SocketState = struct {
     /// `users` reaches zero, woken by `sockUserExit`. Null when no close is
     /// pending. Loop-only after closeDrive stores it.
     pending_close: ?*NetOp = null,
-    /// Intrusive link in the loop's deferred-close list (#115, review 690 B3).
+    /// Intrusive link in the loop's deferred-close list (#115).
     /// closeDrive pushes a deferred slot here; `netCloseDrain` walks the list
     /// and pops only entries whose `users` drained to zero, so a wake costs
     /// O(deferred closes), not O(total sockets). Loop-owned; null when not
@@ -414,11 +414,12 @@ fn netTimerUdata(index: u32, generation: u32) ?*anyopaque {
 
 // ---------------------------------------------------- process machinery ----
 //
-// P5.4 generalizes the same engine to the process family on FreeBSD and
-// Linux: a caller-owned `ProcOp` node (arm confirmation, cancelable exit
-// wait, uncancelable kill drain), a non-moving proc-op slot table, and a
-// child registry (pid map plus non-moving `ChildState` chunks). One
-// `proc_queue` mutex protects all three, the P5.3 discipline unchanged.
+// The process route generalizes the same engine to the process family on
+// FreeBSD and Linux: a caller-owned `ProcOp` node (arm confirmation,
+// cancelable exit wait, uncancelable kill drain), a non-moving proc-op slot
+// table, and a child registry (pid map plus non-moving `ChildState` chunks).
+// One `proc_queue` mutex protects all three, with the network-route
+// discipline unchanged.
 
 /// Tag bit distinguishing a child-registry `udata` from a socket-registry
 /// `udata` in the shared event dispatch. The tag is decisive for error
@@ -447,7 +448,7 @@ fn decodeProcUdata(udata: ?*anyopaque) @TypeOf(decodeSlotUdata(null)) {
 }
 
 /// Born-level outcome of a process operation, set by the loop and mapped to
-/// a declared std error by the thunk (section 8 coarse mapping).
+/// a declared std error by the thunk.
 const ProcError = enum {
     /// The exit watch could not be armed (submit refusal, watchProcess
     /// refusal, staged EV_ERROR, or a failed confirming flush).
@@ -518,7 +519,7 @@ const ProcSlotChunk = struct {
 /// exit latch and the watch flags are loop-only. `generation` is bumped
 /// when the slot is handed to a new child so a stale exit event for a
 /// closed-and-reused descriptor is dropped. The std `Child` fields returned
-/// to the caller are the sole owners of the parent pipe ends (review R1);
+/// to the caller are the sole owners of the parent pipe ends;
 /// the registry holds only the descriptor and pid, never the stdio ends.
 const ChildState = struct {
     // The handle sentinel is platform-typed: -1 on the process-supported
@@ -582,7 +583,7 @@ fn compatSock(h: born.Handle) compat.socket_t {
     return if (is_windows) @ptrCast(h) else h;
 }
 
-/// Local address of a connected socket via getsockname (section 5.2).
+/// Local address of a connected socket via getsockname.
 fn localAddress(handle: born.Handle) born.socket.Address {
     var addr: born.socket.Address = undefined;
     var len: compat.socklen_t = @intCast(@sizeOf(born.socket.Address));
@@ -675,7 +676,7 @@ fn writeSliceAt(header: []const u8, data: []const []const u8, splat: usize, off:
     return pattern[pos % pattern.len ..];
 }
 
-/// Coarse read/write error map (section 8): a failed Born read/write becomes
+/// Coarse read/write error map: a failed Born read/write becomes
 /// ConnectionResetByPeer; anything else Unexpected. Cancellation is raised by
 /// the thunk as the outer error, never mapped here.
 fn mapIoError(e: NetError) error{ ConnectionResetByPeer, Unexpected } {
@@ -685,7 +686,7 @@ fn mapIoError(e: NetError) error{ ConnectionResetByPeer, Unexpected } {
     };
 }
 
-/// Coarse IP connect error map (section 8).
+/// Coarse IP connect error map.
 fn mapConnectIpError(e: NetError) Io.net.IpAddress.ConnectError {
     return switch (e) {
         .connect_refused => error.ConnectionRefused,
@@ -696,7 +697,7 @@ fn mapConnectIpError(e: NetError) Io.net.IpAddress.ConnectError {
     };
 }
 
-/// Coarse Unix connect error map (section 8). 0.16's UnixAddress.ConnectError
+/// Coarse Unix connect error map. 0.16's UnixAddress.ConnectError
 /// lacks ConnectionRefused, so a refusal degrades to Unexpected there (mirrors
 /// Threaded 0.16); 0.17 carries it.
 fn mapConnectUnixError(e: NetError) Io.net.UnixAddress.ConnectError {
@@ -710,7 +711,7 @@ fn mapConnectUnixError(e: NetError) Io.net.UnixAddress.ConnectError {
     };
 }
 
-/// Coarse shutdown error map (section 8): compat.shutdown's richer set folded
+/// Coarse shutdown error map: compat.shutdown's richer set folded
 /// into std ShutdownError.
 fn mapShutdownError(e: compat.ShutdownError) Io.net.ShutdownError {
     return switch (e) {
@@ -767,7 +768,7 @@ fn deadError(comptime E: type) E {
     return @field(anyerror, names[0]);
 }
 
-/// Dead-route refusal for an infallible value producer (review 690 B1, group c).
+/// Dead-route refusal for an infallible value producer.
 /// These slots have no error channel, so a refusal that returns a fabricated
 /// value silently corrupts the caller: `async` returning null means "start ran
 /// inline" (it did not, so the result is uninitialized); `await`/`cancel`
@@ -886,7 +887,7 @@ pub const Shim = struct {
     /// while this is set and clears it (acquire) once no deferred close remains.
     /// The normal loop path pays a single atomic load per iteration.
     has_deferred_close: std.atomic.Value(bool) = .init(false),
-    /// Head of the intrusive deferred-close list (#115, review 690 B3).
+    /// Head of the intrusive deferred-close list (#115).
     /// closeDrive pushes; netCloseDrain pops entries whose `users` reached
     /// zero. Loop-owned (both run on the loop thread); the push happens under
     /// the registry mutex only to pair the closing claim with sockUserExit.
@@ -988,14 +989,14 @@ pub const Shim = struct {
     proc_arm_head: ?*ProcOp = null,
 
     /// Test-only fault injection: when true, the next arm flush reports a
-    /// wait failure without touching the port (review R2 flush-failure
-    /// unit). Reset by the flush. The flush check is guarded by
+    /// wait failure without touching the port. Reset by the flush. The
+    /// flush check is guarded by
     /// `builtin.is_test`, so the hook is comptime-dead outside test builds.
     test_flush_fault: bool = false,
     /// Test-only fault injection: when non-null, procRetireOp overwrites the
     /// retiring node's slot_index with this value right after the terminal
     /// store, simulating a submitter that returned and reused its frame
-    /// (born#111). Reset by the retirement. The check is guarded by
+    /// (#111). Reset by the retirement. The check is guarded by
     /// `builtin.is_test`, so the hook is comptime-dead outside test builds.
     test_proc_frame_reuse: ?u32 = null,
     /// Test-only reuse injection (#114): when non-null, childCleanup calls it
@@ -1071,7 +1072,7 @@ pub const Shim = struct {
     /// its tasks, fileClose closing fds). Only `dead`, set after the drain,
     /// makes the call uncounted. The CAS pairs the dead check with the increment
     /// so no release slips in between the drain's zero-count check and its dead
-    /// store (review 6231).
+    /// store.
     fn releaseEnter(self: *Shim) bool {
         var w = self.entry.load(.monotonic);
         while (true) {
@@ -1156,7 +1157,7 @@ pub const Shim = struct {
     /// arm-confirming flush. Timer fires are connect deadlines (`net_timer_bit`);
     /// child exits and tagged errors split on `proc_udata_bit`; everything else
     /// is a socket event. Error events carry no filter information, so the
-    /// udata tag is decisive there (section 4.3).
+    /// udata tag is decisive there.
     fn dispatchEvent(self: *Shim, ev: born.Event) void {
         if (ev.timer) {
             // The only timers are connect deadlines (network route); the tag
@@ -1387,7 +1388,7 @@ pub const Shim = struct {
     /// Retire one op whose route died: a user close of its socket (stopped
     /// false) or the loop's failure exit. Canceled only for a stop request or
     /// an op whose submitter already requested cancellation; route_dead
-    /// otherwise. Route death is not the caller's cancellation (section 4.5);
+    /// otherwise. Route death is not the caller's cancellation;
     /// the thunks map route_dead to Unexpected so a consumer sees the dead
     /// route instead of a quiet stop.
     fn netRetireRoute(self: *Shim, op: *NetOp, stopped: bool) void {
@@ -1470,8 +1471,8 @@ pub const Shim = struct {
 
     /// Submitter-side completion wait for a network op: enqueue, conditional
     /// wake, cancelable futex wait, and on cancellation request the disarm then
-    /// drain uncancelably until the
-    /// loop retires the node (it must never touch this stack storage after we
+    /// drain uncancelably until the loop retires the node (it must never touch
+    /// this stack storage after we
     /// return). Returns error.Canceled on any cancellation path; a submit
     /// refusal (dead queue or growth OOM) completes the op with route_dead,
     /// which the thunk maps to Unexpected. On normal completion the thunk
@@ -1512,7 +1513,7 @@ pub const Shim = struct {
         }
     }
 
-    /// Batch provenance gate (section 10): walk the submitted list, detach every
+    /// Batch provenance gate: walk the submitted list, detach every
     /// Born-owned socket member and complete it with its tag result
     /// `error.Unexpected` (no socket touch, never submitted to Born or Threaded).
     /// Threaded-owned and file/device members stay in `submitted` for the
@@ -1679,7 +1680,7 @@ pub const Shim = struct {
     /// lock-free `sockAt` is safe. On the last release, wake a blocking exit
     /// drain (`sockDrainUsers`) and, if the slot is closing, wake the loop to
     /// finalize a deferred runtime close (`netCloseDrain`). The common exit
-    /// (slot not closing) returns without the registry mutex (review 690 B2);
+    /// (slot not closing) returns without the registry mutex;
     /// only a closing slot takes the mutex to re-check occupancy, pairing with
     /// the finalize pass, which frees the slot under the same mutex.
     fn sockUserExit(self: *Shim, index: u32) void {
@@ -2145,7 +2146,7 @@ pub const Shim = struct {
     /// than forward to Threaded onto a descriptor about to close, then retire
     /// the parked Born ops (waking their submitters). A close kills the
     /// socket's route, so parked ops retire route_dead (Unexpected at the
-    /// thunk), never as the caller's Canceled (#106, section 4.5), unless the
+    /// thunk), never as the caller's Canceled (#106), unless the
     /// submitter itself requested cancellation. If no consumer thunk is in
     /// flight (`users` == 0, read under the same mutex hold that sets closing)
     /// the socket retires immediately. Otherwise the close is DEFERRED: the
@@ -2157,7 +2158,7 @@ pub const Shim = struct {
     /// `users` reaches zero and `netCloseDrain` finalizes. A second close on an
     /// already-closing slot completes immediately (the first close owns the
     /// teardown). Windows keeps the stable SocketState alive until every
-    /// completion is absorbed (4.4).
+    /// completion is absorbed.
     fn closeDrive(self: *Shim, op: *NetOp) void {
         const state = self.sockSnapshot(op.sock_index) orelse return self.netRetireOk(op, 0, false);
         self.registry.mutex.lockUncancelable(self.threaded_io);
@@ -2194,7 +2195,7 @@ pub const Shim = struct {
 
     /// Loop finalize pass for deferred runtime closes (#115). Runs only while
     /// `has_deferred_close` is set. Walks the intrusive deferred-close list
-    /// (review 690 B3) and pops only entries whose `users` drained to zero:
+    /// and pops only entries whose `users` drained to zero:
     /// retire the socket and complete its stored close op (waking
     /// `netCloseWait`). O(deferred closes) per wake, not O(total sockets). The
     /// registry mutex serializes with `sockUserExit`'s last-release re-check
@@ -2460,7 +2461,7 @@ pub const Shim = struct {
     /// child to the background reaper, so this does not block on exits). The
     /// loop is dead, so no next submission can apply a staged entry; purgeFd
     /// only drops changelist state and is safe without a driver. The caller's
-    /// `Child` still owns any parent pipe ends (review R1); deinit never
+    /// `Child` still owns any parent pipe ends; deinit never
     /// closes them.
     fn childRegistryCloseAll(self: *Shim) void {
         // Dead on targets without the process route: no child is ever
@@ -2510,7 +2511,7 @@ pub const Shim = struct {
 
     /// Publish a spawned child into its reserved slot: store the descriptor
     /// and pid, and insert the pid mapping. The parent pipe ends stay with
-    /// the caller's `Child` (review R1); the registry never holds them. Proc
+    /// the caller's `Child`; the registry never holds them. Proc
     /// queue mutex. An OOM inserting the mapping leaves the slot occupied;
     /// the caller kills, closes and releases it.
     fn childPublish(self: *Shim, index: u32, child: born.process.Child) error{OutOfMemory}!void {
@@ -2655,7 +2656,7 @@ pub const Shim = struct {
             node = next;
         }
         // FreeBSD: every staged EV_ADD is confirmed by a zero-timeout flush
-        // before any arm op retires (synchronous arm, section 4.3). Linux
+        // before any arm op retires (synchronous arm). Linux
         // arms synchronously in watchProcess and never stages.
         if (comptime is_freebsd) {
             if (self.proc_arm_head != null) self.procFlushArms();
@@ -2740,7 +2741,7 @@ pub const Shim = struct {
     /// Arm the exit watch. Linux watchProcess is synchronous (epoll_ctl);
     /// FreeBSD stages EV_ADD NOTE_EXIT and the flush confirms it. Any
     /// refusal retires the arm as failed; the spawn thunk then kills and
-    /// cleans up the child (section 5.5). Loop thread.
+    /// cleans up the child. Loop thread.
     fn armDrive(self: *Shim, op: *ProcOp) void {
         const child = self.childAt(op.child_index).?;
         child.pending_arm = op;
@@ -2834,7 +2835,7 @@ pub const Shim = struct {
     /// Finish a kill drain: the exit is collected (or latched failed), so
     /// end the watch, remove the pid entry before the reaping close, close
     /// the descriptor, release the slot. The caller's stdio ends are closed
-    /// by the kill thunk, not here (review R1). Loop thread.
+    /// by the kill thunk, not here. Loop thread.
     fn killFinish(self: *Shim, op: *ProcOp, child: *ChildState) void {
         self.childCleanup(child);
         self.procRetireOk(op);
@@ -2857,7 +2858,7 @@ pub const Shim = struct {
     /// may be reserved and published by a worker the instant it goes free, so
     /// the close never runs through the slot (#114). FreeBSD reaps the exited
     /// child on the spot; Linux harvest already reaped, so close just ends it.
-    /// The parent pipe ends belong to the caller's `Child` (review R1); the
+    /// The parent pipe ends belong to the caller's `Child`; the
     /// wait/kill thunk closes and nulls them on the caller thread.
     fn childCleanup(self: *Shim, child: *ChildState) void {
         // A unit test may close the descriptor itself and invalidate the
@@ -2890,7 +2891,7 @@ pub const Shim = struct {
     /// descriptor open and watched. The loop reaps the child when its exit
     /// arrives; only deinit kills it if still running. If the exit already
     /// latched, clean up fully instead. The caller's stdio ends are closed
-    /// by the wait thunk's cancel path, not here (review R1). Loop thread;
+    /// by the wait thunk's cancel path, not here. Loop thread;
     /// the submitter drains uncancelably until the op retires.
     fn abandonWait(self: *Shim, op: *ProcOp) void {
         const child = self.childAt(op.child_index).?;
@@ -2968,7 +2969,7 @@ pub const Shim = struct {
     /// Mark the proc queue dead and retire every queued and parked process
     /// op. Published and abandoned children KEEP their occupied slots and
     /// open descriptors: the caller still owns a published `std.process.Child`
-    /// (dead-loop kill fallback, section 7), and deinit kills abandoned ones.
+    /// (dead-loop kill fallback), and deinit kills abandoned ones.
     /// Loop thread, just before exit.
     fn procRetireAll(self: *Shim, stopped: bool) void {
         if (comptime !process_supported) return;
@@ -3063,7 +3064,7 @@ pub const Shim = struct {
     /// reap on the caller thread. No port calls: the loop is dead, so no
     /// next submission can apply a staged entry to a recycled fd
     /// (synchronous arm already flushed every published watch live). The
-    /// caller's stdio ends are closed by the thunk, not here (review R1).
+    /// caller's stdio ends are closed by the thunk, not here.
     /// Returns false if the slot was already cleaned up (deinit raced).
     fn childDeadClaim(self: *Shim, op: *ProcOp, sig: u8) bool {
         if (comptime process_supported) {
@@ -3119,11 +3120,9 @@ pub fn clampTimerNs(remaining_ns: u64) u64 {
     return @min(remaining_ns, born.timer_after_ns_max);
 }
 
-/// Test-only: break the port so every `wait()` fails. Mirrors the old
-/// caller-side poison (`std.c.close(port.kq)` / `std.c.close(port.ep)`) that
-/// the loop-death test relies on; nothing blocks on the port yet at the time
-/// the shim calls this, so the wait fails instead of hanging. No-op on
-/// targets without a descriptor of this shape.
+/// Test-only: break the port so every `wait()` fails. Nothing blocks on the
+/// port yet when the shim calls this, so the wait fails instead of hanging.
+/// No-op on targets without a descriptor of this shape.
 fn poisonOwnedPort(port: *born.EvPort) void {
     if (comptime @hasField(born.EvPort, "kq")) {
         if (port.kq >= 0) {
@@ -3202,7 +3201,7 @@ pub fn io(opts: InitOptions) InitError!Io {
         errdefer shim.childRegistryDeinit();
         shim.loop = std.Thread.spawn(.{}, Shim.loopMain, .{shim}) catch return error.LoopSpawnFailed;
     }
-    // bit 0 = network, bit 1 = process (section 10).
+    // bit 0 = network, bit 1 = process.
     const index: usize = @as(usize, @intFromBool(net_born)) |
         (@as(usize, @intFromBool(proc_born)) << 1);
     return .{
@@ -3263,8 +3262,8 @@ pub fn testParkHook(interface: Io, hook: ?*std.atomic.Value(u32)) void {
 /// failed or dead route from ordinary cancellation. Returns null while no
 /// failure has occurred. The latch is instance-wide: a per-child refusal (one
 /// child's arm or flush failing) latches the whole instance, the same scope as
-/// the network route's per-socket refusal latch (P5.3 `sockRetire`, accepted
-/// as-is); it does not by itself stop the loop or other children. The loop
+/// the network route's per-socket refusal latch; it does not by itself stop
+/// the loop or other children. The loop
 /// exits after `wait_fail_limit` consecutive wait failures; once it has, every
 /// later Born-route submission is rejected. The baseline route never latches
 /// and always returns null.
@@ -3272,7 +3271,7 @@ pub fn loopError(interface: Io) ?anyerror {
     return shimFrom(interface.userdata).latchedError();
 }
 
-/// Per-route network counters (should-fix 4, done-when evidence). `connect`,
+/// Per-route network counters. `connect`,
 /// `read` and `write` count Born-route completions fed by the loop; the
 /// `threaded_*` fields count forwards to the saved Threaded vtable fed by the
 /// thunks. A TCP client consumer asserts the Born counts are non-zero after an
@@ -3353,7 +3352,7 @@ pub fn processStats(interface: Io) ProcessStats {
 const fwd = struct {
     fn crashHandler(userdata: ?*anyopaque) void {
         const self = shimFrom(userdata);
-        // Wake/release class (review 690 B1 group b): never refuse. Counted
+        // Wake/release class: never refuse. Counted
         // through the drain window so the drain protects an in-flight call;
         // post-dead it still forwards uncounted (thread-local, stateless;
         // refusing a crash handler would strand teardown).
@@ -3501,7 +3500,7 @@ const fwd = struct {
         const self = shimFrom(userdata);
         // Wake/release class (group b): never refuse. A counted waiter blocked
         // in futexWaitUncancelable whose waker arrives during deinit MUST still
-        // be woken, or entryCloseAndDrain hangs forever (review 690 B1). Counted
+        // be woken, or entryCloseAndDrain hangs forever. Counted
         // through the drain window; the forward is a stateless futex wake on the
         // caller's word, safe uncounted post-dead.
         const entered = self.releaseEnter();
@@ -4482,7 +4481,7 @@ const base_vtable: Io.VTable = if (is_017) .{
     .netLookup = fwd.netLookup,
 };
 
-/// Born evented implementations of the process family (P5.4, Option B).
+/// Born evented implementations of the process family.
 /// FreeBSD and Linux only (`process_supported`); every other target rejects
 /// `capabilities.process = .born_evented` at construction, so these thunks'
 /// Born bodies are comptime-pruned there and the forwarding branch is the
@@ -4526,8 +4525,8 @@ const process_route = struct {
             }
 
             var pipes = try makePipes(options);
-            // The shim owns every pipe end until spawn returns the Child
-            // (review R1). Any failure before return destroys the remaining
+            // The shim owns every pipe end until spawn returns the Child.
+            // Any failure before return destroys the remaining
             // ends; the success path nulls `pipes` to transfer ownership to
             // the caller's Child fields, which then own them alone.
             errdefer destroyPipes(&pipes);
@@ -4570,9 +4569,9 @@ const process_route = struct {
             };
             published = true;
 
-            // Synchronous arm (4.3): park the uncancelable arm confirmation
+            // Synchronous arm: park the uncancelable arm confirmation
             // and wait for the loop to confirm the exit watch live. Any
-            // refusal kills and cleans up the child; it is never returned (5.5).
+            // refusal kills and cleans up the child; it is never returned.
             var arm: ProcOp = .{ .kind = .arm, .child_index = reserved.index, .child_gen = reserved.generation };
             self.procWaitUncancelable(&arm);
             if (arm.result.err != null) {
@@ -4585,8 +4584,8 @@ const process_route = struct {
             }
 
             if (process_stats_enabled) _ = self.proc_stats.spawn.fetchAdd(1, .monotonic);
-            // Ownership of the parent ends transfers to the returned Child
-            // (review R1); the shim keeps no copy. Null `pipes` so the
+            // Ownership of the parent ends transfers to the returned Child;
+            // the shim keeps no copy. Null `pipes` so the
             // errdefer destroyPipes is a no-op on this success path.
             pipes = .{ null, null, null };
             return .{
@@ -4621,7 +4620,7 @@ const process_route = struct {
                 error.Canceled => {
                     // Abandon (6.3): the loop kept the descriptor watched and
                     // unpublished the pid. Close the caller's remaining stdio
-                    // ends on the caller thread (review R1) and invalidate.
+                    // ends on the caller thread and invalidate.
                     closeChildStdio(child);
                     child.id = null;
                     return error.Canceled;
@@ -4630,7 +4629,7 @@ const process_route = struct {
             // A completed wait tears the slot down on the loop; a dead-loop
             // refusal leaves the child registered for deinit. Either way the
             // caller's stdio ends close here and the fields invalidate, so a
-            // stale id never reaches a later wait or kill (review R1).
+            // stale id never reaches a later wait or kill.
             closeChildStdio(child);
             child.id = null;
             if (op.result.err != null) return error.Unexpected;
@@ -4642,7 +4641,7 @@ const process_route = struct {
 
     fn childKill(userdata: ?*anyopaque, child: *std.process.Child) void {
         const self = shimFrom(userdata);
-        // Release class (review 690 B1): never refuse. Counted pre-gate; the
+        // Release class: never refuse. Counted pre-gate; the
         // pre-gate path is unchanged. Post-gate the loop is joined, so a
         // Born-owned child gets the descriptor SIGTERM (a plain syscall) and
         // its caller stdio closed, but no proc-queue submission;
@@ -4660,7 +4659,7 @@ const process_route = struct {
                 if (process_stats_enabled) _ = self.proc_stats.threaded_kill.fetchAdd(1, .monotonic);
                 return fwd.childKill(userdata, child);
             };
-            // Caller SIGTERM through the descriptor (7.3): a plain syscall,
+            // Caller SIGTERM through the descriptor: a plain syscall,
             // safe from any thread, never reaching a recycled pid. An error
             // (e.g. already exited) does not abort cleanup.
             if (self.childSnapshot(found.index, found.generation)) |cs| {
@@ -4669,7 +4668,7 @@ const process_route = struct {
             }
             if (!entered) {
                 // Post-gate: skip the dead proc queue; close the caller's stdio
-                // ends and invalidate the id (review R1) so no stale id survives.
+                // ends and invalidate the id so no stale id survives.
                 closeChildStdio(child);
                 child.id = null;
                 return;
@@ -4678,8 +4677,8 @@ const process_route = struct {
             self.procWaitUncancelable(&op);
             if (op.result.err == .route_dead)
                 _ = self.childDeadClaim(&op, compat.signalNumber(std.posix.SIG.TERM));
-            // Close the caller's remaining stdio ends on the caller thread
-            // (review R1); the loop never touched them.
+            // Close the caller's remaining stdio ends on the caller thread;
+            // the loop never touched them.
             closeChildStdio(child);
             child.id = null;
             if (process_stats_enabled) _ = self.proc_stats.kill.fetchAdd(1, .monotonic);
@@ -4779,7 +4778,7 @@ fn filePipe(fd: ?compat.fd_t) ?Io.File {
 }
 
 /// Close the parent pipe ends still held by the caller's `Child` and null
-/// the fields (review R1): after spawn returns, the std `Child` fields are
+/// the fields: after spawn returns, the std `Child` fields are
 /// the sole owners of the shim-created ends. The wait/kill thunks and the
 /// cancel path call this on the caller thread; the loop never closes them.
 /// Only shim-created pipe ends ever appear here (inherit/ignore/file leave
@@ -4905,7 +4904,7 @@ fn termFromExit(exit: born.ProcessExit) std.process.Child.Term {
     };
 }
 
-/// Born evented implementations of the network client path (P5.3, Option B).
+/// Born evented implementations of the network client path.
 /// Shared thunks have identical signatures on both toolchains; the
 /// toolchain-specific slots live in `net016`/`net017`. Every other slot keeps
 /// its baseline forwarding thunk; `network_vtable` is a comptime copy of the
@@ -4918,7 +4917,7 @@ const network_route = struct {
     /// via that clock's now), so the connect stays on the Born route; a clock
     /// read refusal fails with Unexpected. The loop creates the socket, drives
     /// the non-blocking connect and the deadline race, and populates the local
-    /// address via getsockname (section 5).
+    /// address via getsockname.
     fn netConnectIp(userdata: ?*anyopaque, address: *const Io.net.IpAddress, options: Io.net.IpAddress.ConnectOptions) Io.net.IpAddress.ConnectError!Io.net.Socket {
         const self = shimFrom(userdata);
         if (blockingLoopCheck(@src().fn_name)) return deadResult(Io.net.IpAddress.ConnectError!Io.net.Socket);
@@ -4942,7 +4941,7 @@ const network_route = struct {
 
     /// Unix connect: pathname -> Born; abstract/embedded-NUL -> Threaded (honest
     /// std coverage, never a fake refusal); Windows -> AddressFamilyUnsupported
-    /// (section 5.4). The Threaded fallback produces a Threaded-owned handle
+    /// there. The Threaded fallback produces a Threaded-owned handle
     /// that later read/write/close dispatch correctly via the provenance gate.
     fn netConnectUnix(userdata: ?*anyopaque, address: *const Io.net.UnixAddress) Io.net.UnixAddress.ConnectError!Io.net.Socket.Handle {
         const self = shimFrom(userdata);
@@ -4968,7 +4967,7 @@ const network_route = struct {
     /// wakes a parked read with EOF. Windows shutdown() does not complete
     /// pending overlapped ops, so a recv/send shutdown also cancels the
     /// in-flight WSARecv/WSASend (shutdownCancelPending). Threaded-owned
-    /// forwards (section 6, Q6).
+    /// forwards.
     fn netShutdown(userdata: ?*anyopaque, handle: Io.net.Socket.Handle, how: Io.net.ShutdownHow) Io.net.ShutdownError!void {
         const self = shimFrom(userdata);
         if (blockingLoopCheck(@src().fn_name)) return deadResult(Io.net.ShutdownError!void);
@@ -4998,7 +4997,7 @@ const network_route = struct {
         return error.OptionUnsupported;
     }
 
-    /// Socketpair is outside the client profile (section 14): declared
+    /// Socketpair is outside the client profile: declared
     /// OperationUnsupported.
     fn netSocketCreatePair(userdata: ?*anyopaque, options: Io.net.Socket.CreatePairOptions) Io.net.Socket.CreatePairError![2]Io.net.Socket {
         _ = userdata;
@@ -5006,7 +5005,7 @@ const network_route = struct {
         return error.OperationUnsupported;
     }
 
-    /// Batch provenance gate (section 10): complete each Born-owned member with
+    /// Batch provenance gate: complete each Born-owned member with
     /// its tag result error.Unexpected, then forward the remaining
     /// Threaded-owned/file/device members. Returns normally with per-op failures
     /// for the Born members, never a canceled await.
@@ -5076,7 +5075,7 @@ const net016 = if (!is_017) struct {
     }
 
     /// Message send is excluded by the stream-only profile: a Born-owned handle
-    /// completes with the per-message tag result error.Unexpected (section 8).
+    /// completes with the per-message tag result error.Unexpected.
     fn netSend(userdata: ?*anyopaque, handle: Io.net.Socket.Handle, messages: []Io.net.OutgoingMessage, flags: Io.net.SendFlags) struct { ?Io.net.Socket.SendError, usize } {
         const self = shimFrom(userdata);
         if (blockingLoopCheck(@src().fn_name)) return .{ error.Unexpected, 0 };
@@ -5088,7 +5087,7 @@ const net016 = if (!is_017) struct {
 
     fn netClose(userdata: ?*anyopaque, handles: []const Io.net.Socket.Handle) void {
         const self = shimFrom(userdata);
-        // Release class (review 690 B1): never refuse. Counted pre-gate; the
+        // Release class: never refuse. Counted pre-gate; the
         // pre-gate path is unchanged. Post-gate the loop is joined, so a
         // Born-owned slot is skipped (the loop's netRetireAll closes it at deinit,
         // no leak) instead of submitting to the dead net queue; Threaded-owned
@@ -5128,7 +5127,7 @@ const net016 = if (!is_017) struct {
     /// 0.16 WriteFileError has no Unimplemented and Threaded 0.16 netWriteFile
     /// @panics, so the shim performs an internal read/copy for both provenances:
     /// read from the file reader through its Io.Reader interface, write to the
-    /// socket through the provenance-routed write path (section 8). Never
+    /// socket through the provenance-routed write path. Never
     /// forwards to Threaded's panicking slot.
     fn netWriteFile(userdata: ?*anyopaque, handle: Io.net.Socket.Handle, header: []const u8, reader: *Io.File.Reader, limit: Io.Limit) Io.net.Stream.Writer.WriteFileError!usize {
         const self = shimFrom(userdata);
@@ -5187,7 +5186,7 @@ const net016 = if (!is_017) struct {
 const net017 = if (is_017) struct {
     fn netClose(userdata: ?*anyopaque, sockets: []const Io.net.Socket) void {
         const self = shimFrom(userdata);
-        // Release class (review 690 B1): never refuse. Post-gate a Born-owned
+        // Release class: never refuse. Post-gate a Born-owned
         // slot is skipped (the loop's netRetireAll closes it); Threaded-owned
         // sockets forward to Threaded. See net016.netClose.
         const entered = self.entryEnter();
@@ -5262,7 +5261,7 @@ const net017 = if (is_017) struct {
     /// No Born sendfile primitive: declared Unimplemented for both provenances,
     /// returned before touching the socket. Io.Writer.sendFile catches it and
     /// re-enters the routed read/write, so the copy still runs on Born for a
-    /// Born-owned handle (section 8).
+    /// Born-owned handle.
     fn netWriteFile(userdata: ?*anyopaque, handle: Io.net.Socket.Handle, header: []const u8, reader: *Io.File.Reader, limit: Io.Limit) Io.net.Stream.Writer.WriteFileError!usize {
         _ = userdata;
         _ = handle;
@@ -5296,7 +5295,7 @@ const net017 = if (is_017) struct {
 /// The toolchain-selected network slot implementations.
 const net01x = if (is_017) net017 else net016;
 
-/// The capability-indexed vtable table (section 10). Bit 0 = network, bit 1 =
+/// The capability-indexed vtable table. Bit 0 = network, bit 1 =
 /// process; `io()` selects `vtable_table[index]` from the runtime capability
 /// bits. Each entry is a comptime copy of `base_vtable` with only the active
 /// routes' slots replaced, so an inactive slot is byte-identical to the
@@ -5383,7 +5382,7 @@ fn testShimDeinit(state: *Shim) void {
     state.port.deinit();
 }
 
-// ------------------------------------------- network mechanism units (P5.3) ----
+// ------------------------------------------- network mechanism units ----
 //
 // These drive the network engine's queue, registry and dispatch mechanics
 // directly (private access), with a real Threaded for the uncancelable mutex
@@ -5750,9 +5749,8 @@ test "connect deadline fire drains the pending ConnectEx before freeing (Windows
     // aborts the in-flight ConnectEx, but the stable SocketState must stay
     // occupied until that completion is absorbed. No loop thread runs here, so
     // the completion waits in the IOCP queue and the drain is driven manually
-    // through socketEvent. Freeing the slot unconditionally (the should-fix 2
-    // mutation) leaves the aborted completion unabsorbed and fails the
-    // occupied assertion below.
+    // through socketEvent. Freeing the slot unconditionally leaves the
+    // aborted completion unabsorbed and fails the occupied assertion below.
     if (!is_windows) return error.SkipZigTest;
     var state: Shim = undefined;
     testShim(&state);
@@ -5834,10 +5832,10 @@ test "connect deadline fire drains the pending ConnectEx before freeing (Windows
 test "registryCloseAll drains two sockets' completions to their owners (Windows)" {
     // Required 2: the exit drain must route each completion to its OWN socket.
     // Socket B has a completed recv queued (the peer sent a byte) while socket
-    // A's recv is still pending. The old per-socket polled drain fed every
-    // completion to one socket's absorbCompletion, dropping B's, so B freed with
-    // pendingOps != 0 after a 100 s guard. The two-phase drain (cancel all, then
-    // dispatch through socketEvent with no timeout) frees both promptly.
+    // A's recv is still pending. A per-socket polled drain would feed every
+    // completion to one socket's absorbCompletion, dropping B's, so B would free
+    // with pendingOps != 0 after a 100 s guard. The two-phase drain (cancel all,
+    // then dispatch through socketEvent with no timeout) frees both promptly.
     if (!is_windows) return error.SkipZigTest;
     var state: Shim = undefined;
     testShim(&state);
@@ -5905,7 +5903,7 @@ test "registryCloseAll drains two sockets' completions to their owners (Windows)
     const t0 = try born.nowNs();
     state.registryCloseAll();
     const elapsed = (try born.nowNs()) - t0;
-    // Prompt drain: the old code waited out a 100 s guard on socket B.
+    // Prompt drain: both sockets are freed without waiting out a guard.
     try std.testing.expect(elapsed < 2 * std.time.ns_per_s);
     for (idx) |index| {
         const s = state.sockAt(index).?;
@@ -5967,9 +5965,9 @@ test "net submit refusal and loop-exit retirement distinguish route_dead from ca
 
 test "close retires parked ops as route_dead, not the caller's Canceled (#106)" {
     // A user close kills the socket's route: parked read/write/connect retire
-    // route_dead (Unexpected at the thunk), never as the caller's Canceled
-    // (section 4.5). An op whose submitter already requested cancellation
-    // stays canceled. POSIX unit: a real unconnected socket stands in for the
+    // route_dead (Unexpected at the thunk), never as the caller's Canceled.
+    // An op whose submitter already requested cancellation stays canceled.
+    // POSIX unit: a real unconnected socket stands in for the
     // connection; the full close path on every kernel is covered by the
     // net_test close contract, and the Windows drain by registryCloseAll.
     if (is_windows) return error.SkipZigTest;
@@ -6227,7 +6225,7 @@ test "coarse error maps cover every section 8 row" {
 
 // ------------------------------------------------ process mechanism units ----
 //
-// P5.4 design section 11. The process route exists only on FreeBSD and Linux
+// The process route exists only on FreeBSD and Linux
 // (`process_supported`); every unit below skips elsewhere (the construction
 // rejection and unchanged baseline are those targets' evidence). Pure
 // registry/queue/tag units use the `testShim` composite (port=undefined, no
@@ -6383,7 +6381,7 @@ test "proc cancel request skips a retired slot and refuses a double push" {
 }
 
 test "proc retirement snapshots the slot index before the terminal store" {
-    // born#111: the terminal store releases the submitter, which may return
+    // #111: the terminal store releases the submitter, which may return
     // and reuse its frame; a read of op.slot_index past the store then sees
     // garbage. The test_proc_frame_reuse hook overwrites the node's slot
     // index right after the store, deterministically simulating the reuse.
@@ -6411,7 +6409,7 @@ test "proc retirement snapshots the slot index before the terminal store" {
 }
 
 test "proc retirement under frame reuse leaves other slots occupied" {
-    // The silent born#111 variant: a reused frame holding another live
+    // The silent #111 variant: a reused frame holding another live
     // slot's index must not free that slot. Poison the retiring node with
     // the victim's index; the victim keeps its occupant and only the
     // retiring slot goes on the free list.
@@ -6952,7 +6950,7 @@ test "dead-loop kill reaps a running child via wait6/waitid with no zombie" {
 test "abandoned wait keeps the child running; the loop reaps it on exit" {
     // R2: canceling a wait abandons the child (pid unpublished, descriptor
     // still watched) rather than killing it; the cancel thunk closes the
-    // caller's stdio ends (review R1), not the loop. The loop reaps it when
+    // caller's stdio ends, not the loop. The loop reaps it when
     // its exit arrives. Mutation: reverting to kill-on-cancel must fail the
     // "still running after the canceled wait" assertion.
     if (comptime !process_supported) return error.SkipZigTest;

@@ -8,18 +8,6 @@
 //! itself: every time-dependent call takes `now_ns`, so tests and backends
 //! control time explicitly.
 //!
-//! ## API
-//!
-//!   var heap: TimerHeap = .empty;
-//!   defer heap.deinit(gpa);
-//!   try heap.ensureTotalCapacity(gpa, n)      // optional pre-size
-//!   try heap.add(gpa, now_ns, id, udata, after_ns, period_ns)
-//!   heap.cancel(id) bool                      // true if id was live
-//!   heap.next() ?u64                          // earliest deadline_ns
-//!   heap.expire(now_ns, out: []Expired) usize // due entries, earliest first
-//!   heap.count() usize, heap.contains(id) bool, heap.deadlineOf(id) ?u64
-//!   nowNs() error{Unsupported}!u64           // the clock deadlines use
-//!
 //! ## Semantics
 //!
 //!   - `add` sets the deadline to `now_ns + after_ns` (saturating). An id

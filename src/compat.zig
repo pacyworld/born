@@ -1,9 +1,9 @@
 //! Native compatibility surface for Born's supported Zig toolchains.
 //!
 //! The module owns only ABI declarations and behavior that the standard
-//! library no longer provides consistently. Public sockets, descriptors,
+//! library does not provide consistently. Public sockets, descriptors,
 //! sockaddr layouts, errors, and synchronization primitives remain native.
-//! POSIX calls that used to retry on EINTR still do; close never retries.
+//! POSIX calls retry on EINTR; close never retries.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -1715,6 +1715,30 @@ pub fn kqueue() KQueueError!fd_t {
         .NFILE => return error.SystemFdQuotaExceeded,
         else => return unexpected(),
     }
+}
+
+// NetBSD's current kevent ABI is __kevent50 with size_t counts. std.c.kevent
+// binds the unversioned symbol, which NetBSD keeps only as its pre-5.0
+// compatibility entry.
+const netbsd = struct {
+    extern "c" fn __kevent50(
+        kq: c_int,
+        changelist: [*]const Kevent,
+        nchanges: usize,
+        eventlist: [*]Kevent,
+        nevents: usize,
+        timeout: ?*const timespec,
+    ) c_int;
+};
+
+/// kevent(2) on the target's current ABI: applies `changes`, then harvests
+/// into `events`. Returns the raw result, -1 with errno set on failure;
+/// EINTR is the caller's to handle.
+pub fn kevent(kq: fd_t, changes: []const Kevent, events: []Kevent, timeout: ?*const timespec) c_int {
+    if (comptime native_os == .netbsd) {
+        return netbsd.__kevent50(kq, changes.ptr, changes.len, events.ptr, events.len, timeout);
+    }
+    return std.c.kevent(kq, changes.ptr, @intCast(changes.len), events.ptr, @intCast(events.len), timeout);
 }
 
 /// Reads a native clock.

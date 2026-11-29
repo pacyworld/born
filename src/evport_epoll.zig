@@ -163,7 +163,7 @@ pub const EvPort = struct {
             .timers = timer_epoll.State.init(alloc),
             .signals = signal_epoll.State.init(alloc),
         };
-        self.register(wfd, true, false, @as(?*anyopaque, &wake_sentinel));
+        self.apply(wfd, .{ .udata = &wake_sentinel, .read = true });
         if (self.pending_error) |err| {
             // The wake source is unregistered: a port without reliable
             // cross-thread wakeup must not escape init. Free the bookkeeping;
@@ -318,38 +318,19 @@ pub const EvPort = struct {
         return if (fd == -1) null else fd;
     }
 
-    /// Apply the descriptor's computed mask with ADD, MOD, DEL, or a pseudo
-    /// registration as needed.
+    /// Bring the kernel registration for `fd` in line with `st`: ADD, MOD,
+    /// DEL, or a pseudo registration (EPERM from ADD; see the module comment).
     ///
-    /// epoll_ctl returns EPERM for a descriptor it cannot poll. I/O on these
-    /// descriptors never blocks, so they become pseudo registrations tracked
-    /// only in the map and reported ready by every wait, matching kqueue's
-    /// observable behavior.
+    /// - The map slot is reserved before CTL_ADD, so a live registration is
+    ///   never left untracked (the next apply would ADD into EEXIST).
+    /// - A failed CTL_MOD keeps the old bookkeeping, which still mirrors the
+    ///   kernel, so a later apply retries MOD. ENOENT is the exception: the
+    ///   descriptor was closed without purgeFd and its number reused, so the
+    ///   stale entry is dropped and the descriptor re-added.
+    /// - An empty mask drops the bookkeeping whatever CTL_DEL returns; ENOENT
+    ///   already matches the requested state.
     ///
-    /// EPERM from ADD classifies these descriptors directly. The kernel is the
-    /// authority on what it cannot poll, covering character devices and
-    /// directories as well as regular files without a descriptor-type list or
-    /// an extra syscall.
-    ///
-    /// The map slot is reserved before any kernel call so a successful
-    /// registration cannot be lost to a later allocation failure. An untracked
-    /// live registration would turn the next apply into a CTL_ADD that hits
-    /// EEXIST and strands the descriptor. Any other failure, whether allocation
-    /// failure before the syscall or an epoll_ctl rejection such as EBADF, is
-    /// stashed in pending_error.
-    ///
-    /// A failed CTL_MOD keeps the prior bookkeeping while the kernel
-    /// registration stays live (EBADF, EINVAL, ENOMEM, EPERM): the old state
-    /// still mirrors it and a later apply retries MOD rather than CTL_ADD into
-    /// EEXIST. ENOENT is the exception: the kernel has no registration for the
-    /// fd, because every descriptor for the old open file description was
-    /// closed without purgeFd and the number was reused. The stale entry is
-    /// dropped and the descriptor re-ADDed in the same call.
-    ///
-    /// An empty mask drops the bookkeeping whatever CTL_DEL returns, since no
-    /// later call could address the entry. ENOENT already matches the
-    /// requested state. Any other refusal, typically EBADF after a close
-    /// without purgeFd while a dup keeps the registration live, is stashed.
+    /// Every other failure is stashed in pending_error.
     fn apply(self: *EvPort, fd: Handle, st: FdState) void {
         if (!st.read and !st.write) {
             if (self.fds.getPtr(fd)) |cur| {
@@ -420,24 +401,19 @@ pub const EvPort = struct {
         };
     }
 
-    /// register is apply for init (fd not yet tracked).
-    fn register(self: *EvPort, fd: Handle, read: bool, write: bool, udata: ?*anyopaque) void {
-        self.apply(fd, .{ .udata = udata, .read = read, .write = write });
-    }
-
     // ------------------------------------------------------------ wait ----
 
     /// Harvest events in one epoll_wait call. `timeout_ms` must be null or
     /// nonnegative; a negative value returns error.InvalidArgument before the
     /// empty-slice shortcut or any syscall. null blocks until an event, zero
     /// harvests without blocking, and positive values wait that many
-    /// milliseconds. A stashed registration
-    /// or wake failure is reported here once, ahead of the syscall. An empty
-    /// wait neither consumes nor reports it. Pseudo registrations for unpollable
-    /// descriptors are always ready: while any exist the syscall never blocks,
-    /// and they fill whatever space the kernel left. A ready internal source
-    /// goes to its kind's harvest, which may emit several events or none, so
-    /// wait can return zero before its timeout.
+    /// milliseconds. A stashed registration or wake failure is reported here
+    /// once, ahead of the syscall. An empty wait neither consumes nor reports
+    /// it. Pseudo registrations for unpollable descriptors are always ready:
+    /// while any exist the syscall never blocks, and they fill whatever space
+    /// the kernel left. A ready internal source goes to its kind's harvest,
+    /// which may emit several events or none, so wait can return zero before
+    /// its timeout.
     pub fn wait(self: *EvPort, events: []Event, timeout_ms: ?i32) WaitError!usize {
         if (timeout_ms) |t| {
             if (t < 0) return WaitError.InvalidArgument;

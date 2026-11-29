@@ -72,21 +72,8 @@ const EV_DELETE = std.c.EV.DELETE;
 const EV_ONESHOT = std.c.EV.ONESHOT;
 const EV_CLEAR = std.c.EV.CLEAR;
 // Zig 0.15 omits EOF on FreeBSD/NetBSD and ERROR on NetBSD (sys/event.h).
-const EV_EOF = if (@hasDecl(std.c.EV, "EOF")) std.c.EV.EOF else 0x8000;
-const EV_ERROR = if (@hasDecl(std.c.EV, "ERROR")) std.c.EV.ERROR else 0x4000;
-
-// NetBSD's 40-byte kevent ABI uses __kevent50 and size_t counts; Zig 0.15's
-// unversioned std.c.kevent declaration instead uses int counts.
-const netbsd = struct {
-    extern "c" fn __kevent50(
-        kq: c_int,
-        changelist: [*]const Kevent,
-        nchanges: usize,
-        eventlist: [*]Kevent,
-        nevents: usize,
-        timeout: ?*const std.c.timespec,
-    ) c_int;
-};
+pub const EV_EOF = if (@hasDecl(std.c.EV, "EOF")) std.c.EV.EOF else 0x8000;
+pub const EV_ERROR = if (@hasDecl(std.c.EV, "ERROR")) std.c.EV.ERROR else 0x4000;
 
 // Target-native pipe flags; compat.pipe2 uses pipe + fcntl on macOS.
 const PIPE2_FLAGS: compat.O = .{ .NONBLOCK = true, .CLOEXEC = true };
@@ -158,19 +145,23 @@ pub const EvPort = struct {
         const kq = compat.kqueue() catch return InitError.SystemResources;
         errdefer compat.close(kq);
 
+        // The wake source is registered now, not staged: a wake before the
+        // first wait is not lost, and the first changelist holds only the
+        // caller's changes. Without EVFILT_USER (NetBSD, OpenBSD) the wake
+        // source is the read end of a pipe.
         var fds = [2]c_int{ -1, -1 };
-        if (have_user) {
-            var kev = change(wake_ident, EVFILT_USER, EV_ADD | EV_CLEAR, &wake_sentinel);
-            kevent1(kq, &kev) catch return InitError.SystemResources;
-        } else {
-            fds = compat.pipe2(PIPE2_FLAGS) catch return InitError.SystemResources;
-        }
+        if (!have_user) fds = compat.pipe2(PIPE2_FLAGS) catch return InitError.SystemResources;
         errdefer if (!have_user) {
             compat.close(fds[0]);
             compat.close(fds[1]);
         };
+        const wake_kev = if (have_user)
+            change(wake_ident, EVFILT_USER, EV_ADD | EV_CLEAR, &wake_sentinel)
+        else
+            change(fds[0], EVFILT_READ, EV_ADD | EV_CLEAR, &wake_sentinel);
+        kevent1(kq, &wake_kev) catch return InitError.SystemResources;
 
-        var self = EvPort{
+        return .{
             .kq = kq,
             .alloc = alloc,
             .wake_r = fds[0],
@@ -178,39 +169,15 @@ pub const EvPort = struct {
             .timers = timer_kqueue.State.init(alloc),
             .signals = signal_kqueue.State.init(alloc),
         };
-        if (!have_user) {
-            // Apply the wake-pipe read registration immediately instead of
-            // staging it. NetBSD has no EVFILT_USER, so the wake read knote
-            // is an EVFILT_READ, like any other monitorRead; a staged
-            // registration would sit in the first 64-entry changelist chunk
-            // ahead of the caller's rejected changes and defer two of them
-            // into the second chunk. Kqueue init allocates nothing, so a
-            // refused registration fails the whole construction.
-            self.registerImmediate(self.wake_r, @as(?*anyopaque, &wake_sentinel)) catch {
-                self.changes.deinit(alloc);
-                return InitError.SystemResources;
-            };
-        }
-        return self;
-    }
-
-    /// Register the wake pipe's read filter immediately instead of staging it
-    /// through the wait() changelist. NetBSD/OpenBSD have no EVFILT_USER, so
-    /// the plain EVFILT_READ add applies with no eventlist, the same shape as
-    /// kevent1; if the kernel refuses it the whole init fails instead of
-    /// running with an unmonitored pipe. Applied now rather than staged, so
-    /// the first wait's changelist contains only the caller's staged changes.
-    fn registerImmediate(self: *EvPort, fd: Handle, udata: ?*anyopaque) error{KeventFailed}!void {
-        var kev = change(fd, EVFILT_READ, EV_ADD | EV_CLEAR, udata);
-        kevent1(self.kq, &kev) catch return error.KeventFailed;
     }
 
     /// Apply one change immediately (one-time setup and the wake trigger;
     /// everything else is staged for wait()). No eventlist, so a rejected
     /// entry is the call's errno.
-    fn kevent1(kq: c_int, kev: *Kevent) error{KeventFailed}!void {
+    fn kevent1(kq: c_int, kev: *const Kevent) error{KeventFailed}!void {
+        var none: [0]Kevent = .{};
         while (true) {
-            const rc = std.c.kevent(kq, @ptrCast(kev), 1, @ptrCast(kev), 0, null);
+            const rc = compat.kevent(kq, kev[0..1], &none, null);
             if (rc >= 0) return;
             switch (std.posix.errno(@as(isize, rc))) {
                 .INTR => continue,
@@ -381,6 +348,24 @@ pub const EvPort = struct {
         };
     }
 
+    /// Lets the owning module see its kevent first (live-id bookkeeping, or
+    /// an expected ENOENT from a late delete); false suppresses the event.
+    /// The timer hook may rewrite kev.data and stage a re-arm.
+    fn observe(self: *EvPort, kev: *Kevent) bool {
+        if (kev.filter == EVFILT_TIMER) return timer_kqueue.observe(self, kev);
+        if (kev.filter == EVFILT_SIGNAL) return signal_kqueue.observe(self, kev.*);
+        if (process_kqueue.have_procdesc and kev.filter == process_kqueue.EVFILT_PROCDESC)
+            return process_kqueue.observe(self, kev.*);
+        return true;
+    }
+
+    fn timespecFromMs(ms: u64) std.c.timespec {
+        return .{
+            .sec = @intCast(ms / std.time.ms_per_s),
+            .nsec = @intCast((ms % std.time.ms_per_s) * std.time.ns_per_ms),
+        };
+    }
+
     /// Submit every staged change before blocking, harvesting records as they
     /// arrive. Earlier records are returned first; the next wait continues
     /// with any remaining changes. `timeout_ms` must be null or nonnegative;
@@ -413,7 +398,7 @@ pub const EvPort = struct {
         // indefinitely), zero (non-blocking), or the clock cannot be read.
         var deadline_ns: ?u64 = null;
         if (timeout_ms) |ms| {
-            ts = .{ .sec = @intCast(@divTrunc(ms, 1000)), .nsec = @intCast(@mod(ms, 1000) * 1_000_000) };
+            ts = timespecFromMs(@intCast(ms));
             tsp = &ts;
             if (ms > 0) {
                 if (compat.monotonicNs()) |now| {
@@ -436,14 +421,11 @@ pub const EvPort = struct {
                         // Ceil to whole milliseconds so the wait never ends
                         // before the caller's deadline.
                         const remain_ms = ((dl -| now) + (std.time.ns_per_ms - 1)) / std.time.ns_per_ms;
-                        ts = .{ .sec = @intCast(remain_ms / 1000), .nsec = @intCast((remain_ms % 1000) * std.time.ns_per_ms) };
+                        ts = timespecFromMs(remain_ms);
                     } else |_| {}
                 }
             }
-            const n = if (builtin.os.tag == .netbsd)
-                netbsd.__kevent50(self.kq, self.changes.items[consumed..].ptr, submitted, &kbuf, cap, if (last) tsp else &zero_ts)
-            else
-                std.c.kevent(self.kq, self.changes.items[consumed..].ptr, @intCast(submitted), &kbuf, @intCast(cap), if (last) tsp else &zero_ts);
+            const n = compat.kevent(self.kq, self.changes.items[consumed..][0..submitted], kbuf[0..cap], if (last) tsp else &zero_ts);
             process_kqueue.flushed(self, self.changes.items[consumed..][0..submitted]);
             consumed += submitted;
             if (n < 0) {
@@ -467,18 +449,7 @@ pub const EvPort = struct {
                     // One-shot consumed: the writer must re-arm explicitly.
                     _ = self.armed_write.remove(@intCast(kev.ident));
                 }
-                // The owning module sees its kevents first (live-id bookkeeping,
-                // or suppressing an expected ENOENT from a late delete). The
-                // timer observe may rewrite kev.data and stage a re-arm.
-                const keep = if (kev.filter == EVFILT_TIMER)
-                    timer_kqueue.observe(self, kev)
-                else if (kev.filter == EVFILT_SIGNAL)
-                    signal_kqueue.observe(self, kev.*)
-                else if (process_kqueue.have_procdesc and kev.filter == process_kqueue.EVFILT_PROCDESC)
-                    process_kqueue.observe(self, kev.*)
-                else
-                    true;
-                if (!keep) continue;
+                if (!self.observe(kev)) continue;
                 events[out] = translate(kev.*);
                 out += 1;
             }

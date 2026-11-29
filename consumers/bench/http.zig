@@ -1,5 +1,5 @@
-//! HTTP consumer benchmark (P5.5, design section 9). Built only by
-//! `zig build bench-http` in the consumers package on Zig >= 0.16; it is
+//! HTTP consumer benchmark. Built only by `zig build bench-http` in the
+//! consumers package on Zig >= 0.16; it is
 //! not part of any test step. Driver and quiet-host rule:
 //! consumers/bench/http.sh (born's bench/quiet.sh on FreeBSD).
 //!
@@ -267,7 +267,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             const threaded = try runRoute(alloc, .threaded, o);
             const born_result = try runRoute(alloc, .born, o);
             // Informational comparison; the consumer benchmark has no
-            // written acceptance target (recording step, design section 9).
+            // written acceptance target.
             out("comparison: ops_ratio={d:.3} p50_born_us={d:.1} p50_threaded_us={d:.1} p99_born_us={d:.1} p99_threaded_us={d:.1}\n", .{
                 born_result.ops_per_sec / threaded.ops_per_sec,
                 born_result.p50_us,

@@ -25,7 +25,6 @@
 //! pthread_kill(3) is ignored there without an event. FreeBSD reports both.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const compat = @import("compat");
 const kq = @import("evport_kqueue.zig");
 const EvPort = kq.EvPort;
@@ -34,8 +33,6 @@ const SignalError = kq.SignalError;
 const Signal = kq.Signal;
 
 const EV = std.c.EV;
-// Zig 0.15 omits ERROR on NetBSD (sys/event.h).
-const EV_ERROR = if (@hasDecl(EV, "ERROR")) EV.ERROR else 0x4000;
 
 fn ignore() compat.Sigaction {
     return .{
@@ -125,7 +122,7 @@ pub fn unwatch(port: *EvPort, sig: Signal) void {
 pub fn observe(port: *EvPort, kev: Kevent) bool {
     const sig = Signal.fromPosix(kev.ident) orelse return true; // translate reports it
     if (port.signals.watched.contains(sig)) return true;
-    if (kev.flags & EV_ERROR != 0) {
+    if (kev.flags & kq.EV_ERROR != 0) {
         // A retried delete for a filter that is already gone is expected.
         return kev.data != @intFromEnum(compat.E.NOENT);
     }
@@ -151,29 +148,14 @@ fn release(port: *EvPort, sig: Signal) void {
     owner.* = null;
 }
 
-// NetBSD's 40-byte kevent ABI is __kevent50 with size_t counts (see
-// evport_kqueue.zig).
-const netbsd = struct {
-    extern "c" fn __kevent50(
-        kq: c_int,
-        changelist: [*]const Kevent,
-        nchanges: usize,
-        eventlist: ?[*]Kevent,
-        nevents: usize,
-        timeout: ?*const std.c.timespec,
-    ) c_int;
-};
-
 /// Applies one change now: kevent() with no eventlist and a zero timeout,
 /// so it neither waits nor harvests. Returns the change's errno.
 fn apply(port: *EvPort, kev: Kevent) compat.E {
     const one = [1]Kevent{kev};
+    var none: [0]Kevent = .{};
     const zero: compat.timespec = .{ .sec = 0, .nsec = 0 };
     while (true) {
-        const rc = if (builtin.os.tag == .netbsd)
-            netbsd.__kevent50(port.kq, &one, 1, null, 0, &zero)
-        else
-            std.c.kevent(port.kq, &one, 1, undefined, 0, &zero);
+        const rc = compat.kevent(port.kq, &one, &none, &zero);
         if (rc >= 0) return .SUCCESS;
         const e = std.posix.errno(@as(isize, rc));
         if (e != .INTR) return e;

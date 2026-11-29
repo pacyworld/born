@@ -475,6 +475,14 @@ const linux_impl = struct {
         };
     }
 
+    /// waitid(P_PIDFD, WEXITED | extra), retried on EINTR.
+    fn waitExited(fd: i32, info: *linux.siginfo_t, extra: u32) linux.E {
+        while (true) {
+            const e = compat.linuxErrno(compat.waitid(.PIDFD, fd, info, linux.W.EXITED | extra));
+            if (e != .INTR) return e;
+        }
+    }
+
     /// SIGKILL (ESRCH once the child has exited), then try to reap without
     /// waiting on the caller: a collected status reaps here, an already
     /// reaped child is ECHILD, and a child that still runs goes to the
@@ -482,34 +490,26 @@ const linux_impl = struct {
     /// `reaper.take` falls back to a blocking reap.
     fn close(fd: i32) void {
         _ = linux.pidfd_send_signal(fd, compat.nativeSignal(compat.signalNumber(linux.SIG.KILL)), null, 0);
-        var info: linux.siginfo_t = undefined;
-        var werr: linux.E = .INTR;
-        while (werr == .INTR) {
-            info = undefined;
-            werr = compat.linuxErrno(compat.waitid(.PIDFD, fd, &info, linux.W.EXITED | linux.W.NOHANG));
-        }
-        // Anything but a successful WNOHANG with nothing collected is
-        // finished work; a zero si_pid means the SIGKILLed child is still
-        // exiting (address-space teardown takes time), and its reaping is
-        // handed off below.
+        var info = std.mem.zeroes(linux.siginfo_t);
+        const werr = waitExited(fd, &info, linux.W.NOHANG);
+        // Finished unless WNOHANG succeeded with nothing collected (si_pid
+        // zero): the killed child is still exiting, so hand its reap off.
         if (werr != .SUCCESS or info.fields.common.first.piduid.pid != 0) {
             compat.close(fd);
             return;
         }
         if (reaper.take(fd)) return;
-        while (compat.linuxErrno(compat.waitid(.PIDFD, fd, &info, linux.W.EXITED)) == .INTR) {}
+        _ = waitExited(fd, &info, 0);
         compat.close(fd);
     }
 
     /// A lazily spawned detached thread that reaps children whose pidfds a
-    /// caller closed while they still ran. Close normally avoids blocking a
-    /// loop thread; failure to spawn the thread or queue a pidfd falls back
-    /// to a blocking reap in the caller. Queued pidfds live in an epoll set
-    /// inside the reaper; a pidfd is readable once its child exits, so the
-    /// reaper reaps whichever child is ready instead of waiting on the
-    /// oldest-queued one. Entries never starve: the epoll set is drained to
-    /// completion each wake, and pidfds registered while a drain is in
-    /// progress are added to the same set and serviced in a later wake.
+    /// caller closed while they still ran, so close never blocks a loop
+    /// thread. Queued pidfds sit in an epoll set owned by the reaper: a pidfd
+    /// is readable once its child has exited, so the reaper collects
+    /// whichever child is ready, in any order. When the thread cannot be
+    /// spawned or a pidfd cannot be queued, `take` returns false and the
+    /// caller reaps.
     const reaper = struct {
         var lock: compat.Mutex = .{};
         var ready: compat.Condition = .{};
@@ -577,10 +577,7 @@ const linux_impl = struct {
             var ev: linux.epoll_event = .{ .events = linux.EPOLL.IN, .data = .{ .fd = fd } };
             switch (compat.linuxErrno(linux.epoll_ctl(ep_fd, linux.EPOLL.CTL_ADD, fd, &ev))) {
                 .SUCCESS => {},
-                // A newly taken pidfd cannot already be registered unless a
-                // stale registration from an earlier fork escaped the
-                // fork-reset path; treat it as ours and continue (the fd
-                // identity is the same here).
+                // Already registered: the registration is this pidfd's.
                 .EXIST => {},
                 else => {
                     removePending(fd);
@@ -592,79 +589,65 @@ const linux_impl = struct {
         }
 
         fn run() void {
-            // Outer loop blocks until at least one pidfd is queued; inner
-            // loop drains the epoll set to completion, then blocks again.
             while (true) {
-                lock.lock();
-                while (pending.items.len == 0) ready.wait(&lock);
-                const fd = ep_fd;
-                lock.unlock();
-                if (fd == -1) continue;
+                const set = awaitQueued();
                 var events: [64]linux.epoll_event = undefined;
-                // Block indefinitely for any queued child; a newly queued
-                // pidfd's exit wakes this same set (pidfds are
-                // level-triggered: readable while the process is a zombie).
                 while (true) {
-                    const n = linux.epoll_wait(fd, &events, @intCast(events.len), -1);
-                    switch (compat.linuxErrno(n)) {
-                        .SUCCESS => {},
-                        .INTR => continue,
-                        // A persistent epoll_wait error must not spin: fall
-                        // back to the pre-#52 blocking oldest-first reap for
-                        // the remaining queued pidfds, which cannot lose a
-                        // child. A transient error should not normally reach
-                        // here (EINTR loops above); this is a last resort.
+                    const rc = linux.epoll_wait(set, &events, @intCast(events.len), -1);
+                    switch (compat.linuxErrno(rc)) {
+                        .SUCCESS => for (events[0..rc]) |ev| reapReady(set, ev.data.fd),
+                        .INTR => {},
+                        // The set is unusable: reap what is queued by blocking
+                        // on each child, then wait for new work, never spin.
                         else => {
-                            // Snapshot the queue under the lock so take()
-                            // cannot lose entries to the fallback drain.
-                            lock.lock();
-                            var remaining = pending;
-                            pending = .empty;
-                            lock.unlock();
-                            for (remaining.items) |pfd| {
-                                var info: linux.siginfo_t = undefined;
-                                while (compat.linuxErrno(compat.waitid(.PIDFD, pfd, &info, linux.W.EXITED)) == .INTR) {}
-                                _ = linux.epoll_ctl(fd, linux.EPOLL.CTL_DEL, pfd, null);
-                                compat.close(pfd);
-                            }
-                            remaining.deinit(std.heap.page_allocator);
+                            reapQueuedBlocking(set);
                             break;
                         },
                     }
-                    if (n == 0) continue;
-                    for (events[0..n]) |ev| {
-                        lock.lock();
-                        removePending(ev.data.fd);
-                        lock.unlock();
-                        // A pidfd reports POLLIN only once the whole
-                        // thread group has exited (pidfd_poll checks
-                        // thread_group_exited), so a readable pidfd is a
-                        // zombie and WNOHANG collects it. The zero-si_pid
-                        // case below is not expected and kept only as a
-                        // defensive fallback; it would reintroduce the
-                        // head-of-line stall this change removes.
-                        var info: linux.siginfo_t = undefined;
-                        const werr: linux.E = while (true) {
-                            const r = compat.waitid(.PIDFD, ev.data.fd, &info, linux.W.EXITED | linux.W.NOHANG);
-                            if (compat.linuxErrno(r) == .INTR) continue;
-                            break compat.linuxErrno(r);
-                        };
-                        if (werr == .SUCCESS and info.fields.common.first.piduid.pid == 0) {
-                            // Defensive fallback (see above): block until
-                            // reaped rather than leave the pidfd readable.
-                            while (true) {
-                                const r = compat.waitid(.PIDFD, ev.data.fd, &info, linux.W.EXITED);
-                                if (compat.linuxErrno(r) == .INTR) continue;
-                                break;
-                            }
-                        }
-                        _ = linux.epoll_ctl(fd, linux.EPOLL.CTL_DEL, ev.data.fd, null);
-                        compat.close(ev.data.fd);
-                    }
-                    // Loop back to epoll_wait: drain to completion, then
-                    // block again. A pidfd registered mid-drain is already
-                    // in the set and its exit wakes this wait.
                 }
+            }
+        }
+
+        /// Blocks until a pidfd is queued and returns the epoll set.
+        fn awaitQueued() i32 {
+            lock.lock();
+            defer lock.unlock();
+            while (pending.items.len == 0) ready.wait(&lock);
+            // `take` creates the set before it queues the first pidfd.
+            std.debug.assert(ep_fd != -1);
+            return ep_fd;
+        }
+
+        /// Reaps and closes one pidfd the set reported readable. A pidfd is
+        /// readable only once its whole thread group has exited, so WNOHANG
+        /// collects the status; if it does not, block rather than leave a
+        /// level-triggered pidfd readable.
+        fn reapReady(set: i32, fd: i32) void {
+            lock.lock();
+            removePending(fd);
+            lock.unlock();
+            var info = std.mem.zeroes(linux.siginfo_t);
+            const werr = waitExited(fd, &info, linux.W.NOHANG);
+            if (werr == .SUCCESS and info.fields.common.first.piduid.pid == 0) {
+                _ = waitExited(fd, &info, 0);
+            }
+            _ = linux.epoll_ctl(set, linux.EPOLL.CTL_DEL, fd, null);
+            compat.close(fd);
+        }
+
+        /// Reaps every queued pidfd with a blocking wait, oldest first.
+        fn reapQueuedBlocking(set: i32) void {
+            // Take the queue under the lock; `take` appends to a fresh one.
+            lock.lock();
+            var queued = pending;
+            pending = .empty;
+            lock.unlock();
+            defer queued.deinit(std.heap.page_allocator);
+            for (queued.items) |fd| {
+                var info = std.mem.zeroes(linux.siginfo_t);
+                _ = waitExited(fd, &info, 0);
+                _ = linux.epoll_ctl(set, linux.EPOLL.CTL_DEL, fd, null);
+                compat.close(fd);
             }
         }
     };
@@ -830,8 +813,8 @@ test "linux reaper reaps a ready child ahead of a running one (#52)" {
         if (quick_reaped or stalled_gone) break;
         compat.sleepNs(5 * std.time.ns_per_ms);
     }
-    // On the old FIFO reaper, the stalled child never exits during the loop
-    // and the quick child is never reaped, so quick_reaped stays false.
+    // A reaper that waits in queue order would block on the stalled child
+    // and never reap the quick one.
     try std.testing.expect(quick_reaped);
     try std.testing.expect(!stalled_gone);
     // Finish the stalled child cleanly.

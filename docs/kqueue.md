@@ -71,7 +71,7 @@ wait for that reap. A `pdfork` child sends no `SIGCHLD` and is invisible to a
 generic `wait(2)` for children.
 
 Process adds use the same bounded prefix. Only adds included in the submitted
-prefix are marked submitted; adds left for a later wait remain unflushed and
+prefix are marked submitted; adds left for a later wait stay unsubmitted and
 are not treated as live knotes.
 
 `EvPort.deinit` closes the kqueue, which drops its knotes, and frees watch

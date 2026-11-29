@@ -1,4 +1,4 @@
-// Born P5.5 proof consumers build graph (design sections 3-7).
+// Born proof consumers build graph.
 //
 // Separate package: born's root build.zig/zon/.paths are unchanged and
 // consumers/ never ships downstream. Zero b.dependency calls on any
@@ -34,8 +34,8 @@ pub fn build(b: *std.Build) void {
     });
     linkPlatform(core_mod, target);
     const io_options = b.addOptions();
-    // Route proof needs the network counters (review 192 carry-in 1); the
-    // two flags mirror born's own shim test wiring.
+    // Route proof needs the network counters; the two flags mirror born's
+    // own shim test wiring.
     io_options.addOption(bool, "network_stats", true);
     io_options.addOption(bool, "process_stats", true);
     const io_mod = b.createModule(.{
@@ -103,11 +103,11 @@ pub fn build(b: *std.Build) void {
     const install_unit = b.addInstallArtifact(unit_tests, .{});
     b.step("test-bin", "Install the consumer test executable without running it").dependOn(&install_unit.step);
 
-    // e2e suite (design 7.2, Q4): the vendored upstream tests tree,
-    // hash-verified against the pin at configure time (carry-in 4). The
-    // generated tree replaces the born-owned overrides in e2e_overrides
-    // (the utils.zig provisioning facade and the #128 pending_msgs_test.zig
-    // race fix); the vendored originals stay byte-identical for provenance.
+    // e2e suite: the vendored upstream tests tree, hash-verified against the
+    // pin at configure time. The generated tree replaces the born-owned
+    // overrides in e2e_overrides (the utils.zig provisioning facade and the
+    // #128 pending_msgs_test.zig race fix); the vendored originals stay
+    // byte-identical for provenance.
     // Configs are verified too but read at runtime from the CWD
     // (tests/configs), not compiled.
     const vendored = verifyVendoredTests(b);
@@ -116,8 +116,8 @@ pub fn build(b: *std.Build) void {
     e2e_options.addOption(bool, "born_network", born_network);
     e2e_options.addOption([]const u8, "suite", "nats-e2e");
     // Narrow runner->facade channel for the pinned nats-server binary path
-    // (born#110 W1). e2e only: the runner's import is comptime-dead for the
-    // unit and http suites, so their roots need no consumer_env module.
+    // (#110). e2e only: the runner's import is comptime-dead for the unit
+    // and http suites, so their roots need no consumer_env module.
     const consumer_env_mod = b.createModule(.{
         .root_source_file = b.path("consumer_env.zig"),
         .target = target,
@@ -152,8 +152,8 @@ pub fn build(b: *std.Build) void {
     const install_e2e = b.addInstallArtifact(e2e_tests, .{});
     b.step("test-e2e-bin", "Install the nats e2e test executable without running it").dependOn(&install_e2e.step);
 
-    // HTTP contract suite (design 7.3, Q2): born-owned std.http.Client
-    // contracts against a plain-Threaded fixture server; carries the 0.17.1
+    // HTTP contract suite: born-owned std.http.Client contracts against a
+    // plain-Threaded fixture server; carries the 0.17.1
     // born.io proof. -Dborn-network=false runs the all-Threaded control leg.
     const http_options = b.addOptions();
     http_options.addOption(bool, "born_network", born_network);
@@ -180,8 +180,8 @@ pub fn build(b: *std.Build) void {
     const install_http = b.addInstallArtifact(http_tests, .{});
     b.step("test-http-bin", "Install the HTTP contract test executable without running it").dependOn(&install_http.step);
 
-    // On request only: the HTTP consumer benchmark (design section 9),
-    // installed as zig-out/bin/born-http-bench. Driver and quiet-host rule:
+    // On request only: the HTTP consumer benchmark, installed as
+    // zig-out/bin/born-http-bench. Driver and quiet-host rule:
     // bench/http.sh. No std facade: the benchmark runs on the real std and
     // injects born.io into the client explicitly. Never part of a test step.
     const bench_mod = b.createModule(.{
@@ -208,8 +208,7 @@ fn linkPlatform(mod: *std.Build.Module, target: std.Build.ResolvedTarget) void {
     }
 }
 
-/// Resolve the installed toolchain's lib/std directory (design 4.4,
-/// review 192 carry-in 3).
+/// Resolve the installed toolchain's lib/std directory.
 fn resolveLibStd(b: *std.Build) []const u8 {
     // 0.16.0 exposes Graph.zig_lib_directory (Cache.Directory). 0.17.1
     // dropped that field; search for a replacement before falling back:
@@ -315,7 +314,7 @@ fn replaceOnce(alloc: std.mem.Allocator, src: []const u8, needle: []const u8, re
 /// that changes the file fails the build until the patch is re-derived.
 const nats_jetstream_sha256 = "63c99a325871dc651603ac6297820041b904addcd6235268597165db9a3ff5af";
 
-/// born#133: two guards in the NoResponders branch of publishMsgInternal.
+/// #133: two guards in the NoResponders branch of publishMsgInternal.
 /// (1) Check the overall request deadline before the retries_left guard, so an
 /// expired deadline ends the retries with Timeout rather than NoStreamResponse.
 /// (2) Consume the full clipped retry wait across early io.sleep wakeups (the
@@ -462,12 +461,12 @@ const VendoredEntry = struct {
     path: []const u8,
     hash: [64]u8,
     /// The verified bytes themselves (build-arena allocated): the generated
-    /// tree is written from these, not re-read at make time (review 665 N3).
+    /// tree is written from these, not re-read at make time.
     bytes: []const u8,
 };
 
 /// Hash-verify the vendored nats tests tree against the committed upstream
-/// pin manifest (review 192 carry-in 4). nats's own .paths excludes tests/
+/// pin manifest. nats's own .paths excludes tests/
 /// from the fetched package, so the tree is vendored byte-identical from
 /// the pin commit; every listed file must match its sha256 and every file
 /// in the tree must be listed. Abort-and-report on any drift.
@@ -543,11 +542,11 @@ fn walkVerify(b: *std.Build, dir: std.Io.Dir, prefix: []const u8, entries: []con
     return count;
 }
 
-/// Generate the e2e tests tree from the verified bytes (review 665 N3: the
-/// tree that ran is the tree that was verified, by construction) plus the
-/// born-owned overrides in e2e_overrides (carry-in 4 pattern). Non-zig
-/// entries (configs) are verified but not copied: they are runtime reads
-/// relative to the CWD, which the run step sets to consumers/nats.
+/// Generate the e2e tests tree from the verified bytes (the tree that ran is
+/// the tree that was verified, by construction) plus the born-owned overrides
+/// in e2e_overrides. Non-zig entries (configs) are verified but not copied:
+/// they are runtime reads relative to the CWD, which the run step sets to
+/// consumers/nats.
 fn generateE2eTree(b: *std.Build, entries: []const VendoredEntry) std.Build.LazyPath {
     const wf = b.addWriteFiles();
     var all_tests: ?std.Build.LazyPath = null;
@@ -559,10 +558,10 @@ fn generateE2eTree(b: *std.Build, entries: []const VendoredEntry) std.Build.Lazy
     }
     const root = buildRootPath(b);
     for (e2e_overrides) |o| {
-        // Review 724: the override must match the upstream bytes it was
-        // derived from. A missing vendored path or a changed hash means the
-        // pin moved; force a deliberate re-derive or drop instead of
-        // silently shadowing the new upstream file.
+        // The override must match the upstream bytes it was derived from. A
+        // missing vendored path or a changed hash means the pin moved; force
+        // a deliberate re-derive or drop instead of silently shadowing the
+        // new upstream file.
         const base = for (entries) |e| {
             if (std.mem.eql(u8, e.path, o.vendored)) break e;
         } else std.debug.panic("consumers: override nats/{s} was derived from a different upstream {s}; re-derive it against the new pin or drop it", .{ o.owned, o.vendored });
@@ -574,7 +573,7 @@ fn generateE2eTree(b: *std.Build, entries: []const VendoredEntry) std.Build.Lazy
         if (std.mem.eql(u8, o.vendored, "tests/all_tests.zig")) all_tests = lp;
     }
     // Born-owned test files with no vendored counterpart, imported by the
-    // born-owned all_tests.zig override (born#133 regression test).
+    // born-owned all_tests.zig override (#133 regression test).
     for (e2e_extras) |x| {
         const bytes = std.Io.Dir.cwd().readFileAlloc(b.graph.io, b.pathJoin(&.{ root, "nats", x.owned }), b.allocator, std.Io.Limit.limited(1 << 20)) catch |err|
             std.debug.panic("consumers: cannot read nats/{s} extra ({s})", .{ x.owned, @errorName(err) });
@@ -585,17 +584,16 @@ fn generateE2eTree(b: *std.Build, entries: []const VendoredEntry) std.Build.Lazy
 
 /// Born-owned overrides of vendored e2e files: the vendored original stays
 /// byte-identical for provenance and hash verification but is not compiled;
-/// the generated tree uses the born-owned copy from consumers/nats instead
-/// (carry-in 4). utils.zig is the native-provisioning facade (design 7.2,
-/// adjudicated Q4); pending_msgs_test.zig carries the #128 async-counter
-/// race fix, which must not drift the vendored upstream tree. base_sha256
-/// pins each override to the upstream bytes it was derived from (review
-/// 724): a pin bump that changes or removes the vendored file fails the
-/// build until the override is re-derived or dropped.
+/// the generated tree uses the born-owned copy from consumers/nats instead.
+/// utils.zig is the native-provisioning facade; pending_msgs_test.zig carries
+/// the #128 async-counter race fix, which must not drift the vendored upstream
+/// tree. base_sha256 pins each override to the upstream bytes it was derived
+/// from: a pin bump that changes or removes the vendored file fails the build
+/// until the override is re-derived or dropped.
 const e2e_overrides = [_]struct { vendored: []const u8, owned: []const u8, base_sha256: []const u8 }{
     .{ .vendored = "tests/utils.zig", .owned = "utils.zig", .base_sha256 = "bf61543fb6432aa90bddf15849175a4c164e2811f94ae96154f31184b3b973d2" },
     .{ .vendored = "tests/pending_msgs_test.zig", .owned = "pending_msgs_test.zig", .base_sha256 = "beb4462f4bb69c254b4458d992d949fdd9b6c8a07f580aded3b7e741e2be0d98" },
-    // born#133: imports the born-owned deadline regression test (e2e_extras).
+    // #133: imports the born-owned deadline regression test (e2e_extras).
     .{ .vendored = "tests/all_tests.zig", .owned = "all_tests.zig", .base_sha256 = "00983d910a6d4d8dde4372c3778b08953517eb58fab1d94b4be33651f008b5e6" },
 };
 

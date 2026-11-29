@@ -1,13 +1,12 @@
 // Born-owned override of the vendored tests/pending_msgs_test.zig (upstream
 // pin b8ffdd9), compiled in its place by generateE2eTree; the vendored
-// original stays byte-identical for provenance and hash verification
-// (born#128, same carry-in 4 pattern as the utils.zig facade). Difference
-// from upstream: the async subscription test waits bounded on
+// original stays byte-identical for provenance and hash verification (#128).
+// Difference from upstream: the async subscription test waits bounded on
 // pending_msgs/pending_bytes themselves, because the dispatcher decrements
 // them only after the handler returns, and prints the counters before each
 // expect so a failing check names its line. All other tests are unchanged.
 // The std.debug.print output (logCounters and the pending-wait iteration
-// count) is intentional diagnostics, not leftover debugging (review 724).
+// count) is intentional diagnostics, not leftover debugging.
 
 const std = @import("std");
 const nats = @import("nats");
@@ -148,8 +147,8 @@ test "pending_msgs counter async subscription" {
         attempts += 1;
     }
 
-    // Observable race window (review 724, correction 6545): the counters
-    // can still be non-zero here, before the pending wait carries them to
+    // Observable race window: the counters can still be non-zero here,
+    // before the pending wait carries them to
     // zero. This line is the evidence hook for the interleaving.
     logCounters("after processed wait", processed_count.load(.acquire), sub.pending_msgs.load(.acquire), sub.pending_bytes.load(.acquire));
 
