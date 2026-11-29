@@ -23,6 +23,8 @@ const builtin = @import("builtin");
 const born = @import("born");
 
 const is_windows = builtin.os.tag == .windows;
+/// Whether this is a Debug build. Zig 0.17 lowercased the mode tags.
+pub const is_debug = if (builtin.zig_version.minor >= 17) builtin.mode == .debug else builtin.mode == .Debug;
 const PlainNb = born.socket.PlainNb;
 const Listener = born.socket.Listener;
 

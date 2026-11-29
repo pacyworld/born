@@ -24,18 +24,22 @@ const use_init_main = builtin.zig_version.minor >= 16;
 pub const main = if (use_init_main) mainInit else mainPlain;
 
 fn mainPlain() !void {
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    // Debug builds check for leaks; release builds use the thread-safe
+    // general-purpose allocator.
+    var debug_allocator: std.heap.DebugAllocator(.{}) = .init;
+    defer _ = debug_allocator.deinit();
+    const alloc = if (echo.is_debug) debug_allocator.allocator() else std.heap.smp_allocator;
     const args = try std.process.argsAlloc(alloc);
     defer std.process.argsFree(alloc, args);
     return run(alloc, args);
 }
 
 fn mainInit(init: std.process.Init.Minimal) !void {
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    // Debug builds check for leaks; release builds use the thread-safe
+    // general-purpose allocator.
+    var debug_allocator: std.heap.DebugAllocator(.{}) = .init;
+    defer _ = debug_allocator.deinit();
+    const alloc = if (echo.is_debug) debug_allocator.allocator() else std.heap.smp_allocator;
     var it = try init.args.iterateAllocator(alloc);
     defer it.deinit();
     var args: std.ArrayList([:0]const u8) = .empty;
