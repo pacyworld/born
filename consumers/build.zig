@@ -587,12 +587,15 @@ fn generateE2eTree(b: *std.Build, entries: []const VendoredEntry) std.Build.Lazy
 /// the generated tree uses the born-owned copy from consumers/nats instead.
 /// utils.zig is the native-provisioning facade; pending_msgs_test.zig carries
 /// the #128 async-counter race fix, which must not drift the vendored upstream
-/// tree. base_sha256 pins each override to the upstream bytes it was derived
-/// from: a pin bump that changes or removes the vendored file fails the build
-/// until the override is re-derived or dropped.
+/// tree; core_request_reply_test.zig carries the #159 timing diagnostics
+/// (prints only, no behavior change). base_sha256 pins each override to the
+/// upstream bytes it was derived from: a pin bump that changes or removes the
+/// vendored file fails the build until the override is re-derived or dropped.
 const e2e_overrides = [_]struct { vendored: []const u8, owned: []const u8, base_sha256: []const u8 }{
     .{ .vendored = "tests/utils.zig", .owned = "utils.zig", .base_sha256 = "bf61543fb6432aa90bddf15849175a4c164e2811f94ae96154f31184b3b973d2" },
     .{ .vendored = "tests/pending_msgs_test.zig", .owned = "pending_msgs_test.zig", .base_sha256 = "beb4462f4bb69c254b4458d992d949fdd9b6c8a07f580aded3b7e741e2be0d98" },
+    // #159: instruments the two requestMany timing tests (diag branch only).
+    .{ .vendored = "tests/core_request_reply_test.zig", .owned = "core_request_reply_test.zig", .base_sha256 = "054a32f53f2c9a099ff725630b70a9a962c7cf3fa83e6261423e5224d46185f4" },
     // #133: imports the born-owned deadline regression test (e2e_extras).
     .{ .vendored = "tests/all_tests.zig", .owned = "all_tests.zig", .base_sha256 = "00983d910a6d4d8dde4372c3778b08953517eb58fab1d94b4be33651f008b5e6" },
 };
