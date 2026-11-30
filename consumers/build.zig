@@ -604,6 +604,9 @@ const e2e_overrides = [_]struct { vendored: []const u8, owned: []const u8, base_
 /// generated tree and imported by the born-owned all_tests.zig override.
 const e2e_extras = [_]struct { vendored: []const u8, owned: []const u8 }{
     .{ .vendored = "tests/deadline_133_test.zig", .owned = "deadline_133_test.zig" },
+    // #159: unloaded first-reply latency baseline measurement (diag branch
+    // only).
+    .{ .vendored = "tests/baseline_159_test.zig", .owned = "baseline_159_test.zig" },
 };
 
 fn isOverridden(vendored_path: []const u8) bool {

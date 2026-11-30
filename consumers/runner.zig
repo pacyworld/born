@@ -153,6 +153,10 @@ const Totals = struct {
 const fixture_threaded_tests = [_][]const u8{
     "keepalive_test.test.stale connection detected on unresponsive server",
     "reconnect_limits_test.test.handshake failures count against max_reconnect",
+    // #159 diag baseline (diag branch only): its raw echo control runs a
+    // fake server via listen/accept on std.testing.io, which the shim's
+    // client-only profile delegates to Threaded, like the fixture servers.
+    "baseline_159_test.test.diag159 baseline first reply latency",
 };
 
 fn fixtureThreadedAllowed(name: []const u8) bool {

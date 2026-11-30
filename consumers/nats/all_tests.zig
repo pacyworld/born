@@ -30,6 +30,8 @@ test {
     _ = @import("drain_race_test.zig");
     _ = @import("jetstream_test.zig");
     _ = @import("deadline_133_test.zig");
+    // #159 diag: unloaded first-reply latency baseline (diag branch only).
+    _ = @import("baseline_159_test.zig");
     _ = @import("jetstream_stream_test.zig");
     _ = @import("jetstream_push_test.zig");
     _ = @import("jetstream_nak_test.zig");
