@@ -237,6 +237,18 @@ fn testAllocatorLeaked() bool {
     }
 }
 
+/// Teardown-side exit from the global teardown loop. A pending setup failure
+/// is the leg's original error: report it beside the teardown failure (which
+/// the caller has already printed) and return it; otherwise return the
+/// teardown-side error.
+fn teardownReturn(setup_err: ?anyerror, err: anyerror) anyerror {
+    if (setup_err) |serr| {
+        Printer.status(.fail, "\noriginal setup error: {s}\n", .{@errorName(serr)});
+        return serr;
+    }
+    return err;
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.gpa;
@@ -524,17 +536,20 @@ pub fn main(init: std.process.Init) !void {
     for (builtin.test_functions) |t| {
         if (isTeardown(t)) {
             var test_io: TestIo = .{};
-            try test_io.init(gpa);
+            test_io.init(gpa) catch |err| {
+                Printer.status(.fail, "\nteardown \"{s}\" io init failed: {}\n", .{ t.name, err });
+                return teardownReturn(setup_err, err);
+            };
             defer test_io.deinit();
             std.testing.io = test_io.tio;
             t.func() catch |err| {
                 Printer.status(.fail, "\nteardown \"{s}\" failed: {}\n", .{ t.name, err });
-                return err;
+                return teardownReturn(setup_err, err);
             };
             const stats = born_io.networkStats(test_io.tio);
             if (testRouteProof(stats, t.name)) |reason| {
                 Printer.status(.fail, "\nteardown \"{s}\" route proof: {s}\n", .{ t.name, reason });
-                return error.RouteProofFailed;
+                return teardownReturn(setup_err, error.RouteProofFailed);
             }
             totals.add(stats);
         }
