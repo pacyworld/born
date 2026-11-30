@@ -619,6 +619,11 @@ const suite_lock = if (builtin.os.tag == .windows) struct {
     // Same-user CI jobs share the file; 0666 keeps it openable if the runner
     // account changes. flock is per open-file-description, so a second
     // acquire in this process would also succeed; the guard keeps one hold.
+    // O_CLOEXEC (#159): spawned nats-servers must not inherit the lock fd.
+    // A run that aborts between up and down orphans the servers, and an
+    // inheriting orphan would hold the host lock forever (observed on the
+    // diag matrix: an aborted run's cluster wedged every later run into the
+    // 900 s SuiteLockTimeout).
     const path = "/tmp/born-nats-e2e.lock";
     const wait_limit_ns: i96 = 15 * std.time.ns_per_min; // 900 s, half the job timeout
 
@@ -626,7 +631,7 @@ const suite_lock = if (builtin.os.tag == .windows) struct {
 
     fn acquire() !void {
         if (lock_fd != null) return;
-        const fd = try std.posix.openat(std.posix.AT.FDCWD, path, .{ .ACCMODE = .RDWR, .CREAT = true }, 0o666);
+        const fd = try std.posix.openat(std.posix.AT.FDCWD, path, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o666);
         // flockBounded owns fd on every error path: it closes fd unless it
         // detached a helper that may still acquire on it (the kernel then
         // releases the lock when this process exits).

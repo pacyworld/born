@@ -326,6 +326,11 @@ pub fn main(init: std.process.Init) !void {
     }) else std.Progress.Node.none;
 
     var test_index: usize = 0;
+    // A per-test setup failure stops the leg (fail fast) but must not skip
+    // the global teardown: the e2e cluster is already up from tests:beforeAll,
+    // and exiting without tests:afterAll orphans the spawned servers and, on
+    // POSIX, their inherited suite-lock fd (#159).
+    var setup_err: ?anyerror = null;
 
     for (builtin.test_functions) |t| {
         if (isSetup(t) or isTeardown(t) or isPerTestSetup(t)) {
@@ -383,10 +388,15 @@ pub fn main(init: std.process.Init) !void {
             if (isPerTestSetup(setup_t)) {
                 setup_t.func() catch |err| {
                     Printer.status(.fail, "\nper-test setup \"{s}\" failed: {}\n", .{ setup_t.name, err });
-                    return err;
+                    setup_err = err;
+                    break;
                 };
             }
         }
+        // Stop the leg here, but fall through to the global teardown below
+        // instead of returning: it tears the cluster down and releases the
+        // suite lock before the setup error is reported (#159).
+        if (setup_err != null) break;
 
         if (env.do_log_capture) {
             log_buffer.clearRetainingCapacity();
@@ -515,6 +525,12 @@ pub fn main(init: std.process.Init) !void {
             }
             totals.add(stats);
         }
+    }
+
+    // Per-test setup failed above: the teardown ran, now report the original
+    // error. No summary follows, matching the pre-#159 abort output.
+    if (setup_err) |err| {
+        return err;
     }
 
     // End progress before printing summary
