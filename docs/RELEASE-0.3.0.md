@@ -82,6 +82,9 @@ xmppd uses its own event loop, not born.
   recorded in `bench/README.md`, and performance work moves to the native API.
 - A Born capability route that is not implemented is rejected at construction
   (`CapabilityUnsupported`), never silently delegated.
+- The nats.zig consumer suites (unit and e2e) run on Zig 0.16.0 only: the
+  pinned upstream nats.zig does not build on 0.17.1 (#109). Zig 0.17.1
+  born.io coverage is the shim suite and the std.http.Client contract suite.
 
 ## Consumer repin order
 
