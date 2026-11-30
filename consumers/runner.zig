@@ -265,6 +265,12 @@ pub fn main(init: std.process.Init) !void {
     var slowest = SlowTracker.init(io, 5);
     defer slowest.deinit(gpa);
 
+    // A setup failure (global setup, per-test setup, or the io init of
+    // either) stops the leg and breaks to the global teardown below, so
+    // the cluster is stopped and the suite lock released before the error
+    // is reported (#160).
+    var setup_err: ?anyerror = null;
+
     var pass: usize = 0;
     var fail: usize = 0;
     var skip: usize = 0;
@@ -282,17 +288,23 @@ pub fn main(init: std.process.Init) !void {
     for (builtin.test_functions) |t| {
         if (isSetup(t)) {
             var test_io: TestIo = .{};
-            try test_io.init(gpa);
+            test_io.init(gpa) catch |err| {
+                Printer.status(.fail, "\nsetup \"{s}\" io init failed: {}\n", .{ t.name, err });
+                setup_err = err;
+                break;
+            };
             defer test_io.deinit();
             std.testing.io = test_io.tio;
             t.func() catch |err| {
                 Printer.status(.fail, "\nsetup \"{s}\" failed: {}\n", .{ t.name, err });
-                return err;
+                setup_err = err;
+                break;
             };
             const stats = born_io.networkStats(test_io.tio);
             if (testRouteProof(stats, t.name)) |reason| {
                 Printer.status(.fail, "\nsetup \"{s}\" route proof: {s}\n", .{ t.name, reason });
-                return error.RouteProofFailed;
+                setup_err = error.RouteProofFailed;
+                break;
             }
             totals.add(stats);
         }
@@ -328,6 +340,9 @@ pub fn main(init: std.process.Init) !void {
     var test_index: usize = 0;
 
     for (builtin.test_functions) |t| {
+        // A global setup failure skips the run; the teardown below still
+        // runs before the error is reported (#160).
+        if (setup_err != null) break;
         if (isSetup(t) or isTeardown(t) or isPerTestSetup(t)) {
             continue;
         }
@@ -372,7 +387,11 @@ pub fn main(init: std.process.Init) !void {
         // Fresh born reactor per test, mirroring upstream's per-test
         // io_instance reinit; the facade makes testing.io a writable var.
         var test_io: TestIo = .{};
-        try test_io.init(gpa);
+        test_io.init(gpa) catch |err| {
+            Printer.status(.fail, "\nio init failed: {}\n", .{err});
+            setup_err = err;
+            break;
+        };
         defer test_io.deinit();
         std.testing.io = test_io.tio;
 
@@ -383,10 +402,14 @@ pub fn main(init: std.process.Init) !void {
             if (isPerTestSetup(setup_t)) {
                 setup_t.func() catch |err| {
                     Printer.status(.fail, "\nper-test setup \"{s}\" failed: {}\n", .{ setup_t.name, err });
-                    return err;
+                    setup_err = err;
+                    break;
                 };
             }
         }
+        // A per-test setup failure stops the leg before the test body runs;
+        // the teardown below still runs (#160).
+        if (setup_err != null) break;
 
         if (env.do_log_capture) {
             log_buffer.clearRetainingCapacity();
@@ -520,6 +543,11 @@ pub fn main(init: std.process.Init) !void {
     // End progress before printing summary
     if (root_node.index != .none) {
         root_node.end();
+    }
+
+    // Setup failed: the teardown above ran; report the original error.
+    if (setup_err) |err| {
+        return err;
     }
 
     // Evaluate the route gate before the summary so the printed verdict

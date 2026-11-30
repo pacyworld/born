@@ -515,12 +515,14 @@ fn portFree(io: std.Io, port: u16) bool {
 /// dispatches run concurrently on one runner host; without arbitration a
 /// leg's beforeAll sees a sibling leg's servers and fails with PortsNotFree.
 /// The lock is held from `up -d` (provisionUp) to `down` (provisionDown),
-/// serializing whole suites on the host. The kernel releases it when the
-/// holder exits, so a crashed or cancelled leg cannot wedge the host.
+/// serializing whole suites on the host. The fd opens with O_CLOEXEC so a
+/// spawned nats-server cannot inherit it: the kernel releases the lock when
+/// the holder exits, so a crashed or cancelled leg cannot wedge the host.
 /// stopAll's Child.kill reaps each server (Threaded childKill waits for
-/// exit), so the ports are free before the lock changes hands. Linux legs
-/// run in per-job containers with private network namespaces and a private
-/// /tmp, so the lock never contends there.
+/// exit), so the ports are free before the lock changes hands; a hard
+/// process death orphans only the ports, and the next leg fails cleanly
+/// with PortsNotFree. Linux legs run in per-job containers with private
+/// network namespaces and a private /tmp, so the lock never contends there.
 ///
 /// The wait is bounded well under the 30-minute suite job timeout (review
 /// 694): a stuck holder fails the leg with a named error instead of hanging
@@ -619,6 +621,7 @@ const suite_lock = if (builtin.os.tag == .windows) struct {
     // Same-user CI jobs share the file; 0666 keeps it openable if the runner
     // account changes. flock is per open-file-description, so a second
     // acquire in this process would also succeed; the guard keeps one hold.
+    // O_CLOEXEC: a spawned nats-server must not inherit the lock (#160).
     const path = "/tmp/born-nats-e2e.lock";
     const wait_limit_ns: i96 = 15 * std.time.ns_per_min; // 900 s, half the job timeout
 
@@ -626,7 +629,7 @@ const suite_lock = if (builtin.os.tag == .windows) struct {
 
     fn acquire() !void {
         if (lock_fd != null) return;
-        const fd = try std.posix.openat(std.posix.AT.FDCWD, path, .{ .ACCMODE = .RDWR, .CREAT = true }, 0o666);
+        const fd = try std.posix.openat(std.posix.AT.FDCWD, path, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o666);
         // flockBounded owns fd on every error path: it closes fd unless it
         // detached a helper that may still acquire on it (the kernel then
         // releases the lock when this process exits).

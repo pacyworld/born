@@ -161,8 +161,9 @@ until the job timeout; acquisition logs a line. POSIX uses no signals: a
 helper thread blocks in flock(2) and the caller waits on a futex word
 against a monotonic deadline; on timeout or a wait error the helper is
 detached and the kernel releases any lock it later acquires when the failed
-leg exits. The kernel releases the lock when the holder exits, so a crashed
-or cancelled leg cannot wedge the host.
+leg exits. The lock fd opens with O_CLOEXEC (#160), so a spawned server can
+never inherit it and outlive the holder: the kernel releases the lock when
+the holder exits, and a crashed or cancelled leg cannot wedge the host.
 Linux suite legs run in per-job containers with private network namespaces
 and a private `/tmp`, so the lock never contends there. Toolchain and
 nats-server caches provision atomically (private tmp dir + rename), as in
