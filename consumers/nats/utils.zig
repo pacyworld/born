@@ -515,18 +515,14 @@ fn portFree(io: std.Io, port: u16) bool {
 /// dispatches run concurrently on one runner host; without arbitration a
 /// leg's beforeAll sees a sibling leg's servers and fails with PortsNotFree.
 /// The lock is held from `up -d` (provisionUp) to `down` (provisionDown),
-/// serializing whole suites on the host. The fd opens with O_CLOEXEC
-/// (#160), so no spawned nats-server inherits it: the kernel releases the
-/// lock when the holder process exits, and a crashed or cancelled leg
-/// cannot wedge the host through an orphaned server. The runner performs
-/// the global teardown before reporting any setup error, so an aborted run
-/// stopAll's its servers before the lock changes hands. stopAll's Child.kill
-/// reaps each server (Threaded childKill waits for exit), so the ports are
-/// free before the lock changes hands. A hard process death still orphans
-/// the servers' ports (not the lock); the next leg then fails cleanly with
-/// PortsNotFree instead of wedging. Linux legs run in per-job containers
-/// with private network namespaces and a private /tmp, so the lock never
-/// contends there.
+/// serializing whole suites on the host. The fd opens with O_CLOEXEC so a
+/// spawned nats-server cannot inherit it: the kernel releases the lock when
+/// the holder exits, so a crashed or cancelled leg cannot wedge the host.
+/// stopAll's Child.kill reaps each server (Threaded childKill waits for
+/// exit), so the ports are free before the lock changes hands; a hard
+/// process death orphans only the ports, and the next leg fails cleanly
+/// with PortsNotFree. Linux legs run in per-job containers with private
+/// network namespaces and a private /tmp, so the lock never contends there.
 ///
 /// The wait is bounded well under the 30-minute suite job timeout (review
 /// 694): a stuck holder fails the leg with a named error instead of hanging
@@ -625,12 +621,7 @@ const suite_lock = if (builtin.os.tag == .windows) struct {
     // Same-user CI jobs share the file; 0666 keeps it openable if the runner
     // account changes. flock is per open-file-description, so a second
     // acquire in this process would also succeed; the guard keeps one hold.
-    // O_CLOEXEC (#160): spawned nats-servers must not inherit the lock fd.
-    // It was the only e2e fd held across std.process.spawn without CLOEXEC
-    // (0/1/2 are inherited by design; the born reactor's cross-thread
-    // channels are CLOEXEC by construction; health-probe sockets open after
-    // the last spawn), and an aborting run's orphans held the host lock
-    // until killed by hand.
+    // O_CLOEXEC: a spawned nats-server must not inherit the lock (#160).
     const path = "/tmp/born-nats-e2e.lock";
     const wait_limit_ns: i96 = 15 * std.time.ns_per_min; // 900 s, half the job timeout
 

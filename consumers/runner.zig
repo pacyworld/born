@@ -265,14 +265,11 @@ pub fn main(init: std.process.Init) !void {
     var slowest = SlowTracker.init(io, 5);
     defer slowest.deinit(gpa);
 
-    // A setup failure stops the leg (fail fast) but must not skip the global
-    // teardown: the e2e cluster is already up from tests:beforeAll, and
-    // exiting without tests:afterAll orphans the spawned servers and, on
-    // POSIX, their inherited suite-lock fd (#160). Teardown runs first; the
-    // error is reported afterwards, so the abort output and exit code are
-    // unchanged.
+    // A setup failure (global setup, per-test setup, or the io init of
+    // either) stops the leg and breaks to the global teardown below, so
+    // the cluster is stopped and the suite lock released before the error
+    // is reported (#160).
     var setup_err: ?anyerror = null;
-    var root_node: std.Progress.Node = .none;
 
     var pass: usize = 0;
     var fail: usize = 0;
@@ -291,7 +288,11 @@ pub fn main(init: std.process.Init) !void {
     for (builtin.test_functions) |t| {
         if (isSetup(t)) {
             var test_io: TestIo = .{};
-            try test_io.init(gpa);
+            test_io.init(gpa) catch |err| {
+                Printer.status(.fail, "\nsetup \"{s}\" io init failed: {}\n", .{ t.name, err });
+                setup_err = err;
+                break;
+            };
             defer test_io.deinit();
             std.testing.io = test_io.tio;
             t.func() catch |err| {
@@ -309,49 +310,14 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    if (setup_err == null) {
-        // Count total tests to run
-        const test_count = blk: {
-            var count: usize = 0;
-            for (builtin.test_functions) |t| {
-                if (isSetup(t) or isTeardown(t) or isPerTestSetup(t)) continue;
-                const is_unnamed_test = isUnnamed(t);
-                if (env.filters.items.len > 0) {
-                    if (is_unnamed_test) continue;
-                    var matches = false;
-                    for (env.filters.items) |f| {
-                        if (std.mem.indexOf(u8, t.name, f) != null) {
-                            matches = true;
-                            break;
-                        }
-                    }
-                    if (!matches) continue;
-                }
-                count += 1;
-            }
-            break :blk count;
-        };
-
-        root_node = if (env.verbose == .off) std.Progress.start(io, .{
-            .root_name = "Running tests",
-            .estimated_total_items = test_count,
-        }) else std.Progress.Node.none;
-
-        var test_index: usize = 0;
-
+    // Count total tests to run
+    const test_count = blk: {
+        var count: usize = 0;
         for (builtin.test_functions) |t| {
-            if (isSetup(t) or isTeardown(t) or isPerTestSetup(t)) {
-                continue;
-            }
-
-            var status = Status.pass;
-            slowest.startTiming(io);
-
+            if (isSetup(t) or isTeardown(t) or isPerTestSetup(t)) continue;
             const is_unnamed_test = isUnnamed(t);
             if (env.filters.items.len > 0) {
-                if (is_unnamed_test) {
-                    continue;
-                }
+                if (is_unnamed_test) continue;
                 var matches = false;
                 for (env.filters.items) |f| {
                     if (std.mem.indexOf(u8, t.name, f) != null) {
@@ -359,154 +325,197 @@ pub fn main(init: std.process.Init) !void {
                         break;
                     }
                 }
-                if (!matches) {
-                    continue;
+                if (!matches) continue;
+            }
+            count += 1;
+        }
+        break :blk count;
+    };
+
+    const root_node = if (env.verbose == .off) std.Progress.start(io, .{
+        .root_name = "Running tests",
+        .estimated_total_items = test_count,
+    }) else std.Progress.Node.none;
+
+    var test_index: usize = 0;
+
+    for (builtin.test_functions) |t| {
+        // A global setup failure skips the run; the teardown below still
+        // runs before the error is reported (#160).
+        if (setup_err != null) break;
+        if (isSetup(t) or isTeardown(t) or isPerTestSetup(t)) {
+            continue;
+        }
+
+        var status = Status.pass;
+        slowest.startTiming(io);
+
+        const is_unnamed_test = isUnnamed(t);
+        if (env.filters.items.len > 0) {
+            if (is_unnamed_test) {
+                continue;
+            }
+            var matches = false;
+            for (env.filters.items) |f| {
+                if (std.mem.indexOf(u8, t.name, f) != null) {
+                    matches = true;
+                    break;
                 }
             }
-
-            const friendly_name = t.name;
-
-            // Update progress
-            if (root_node.index != .none) {
-                root_node.setCompletedItems(test_index);
-                // Progress truncates long names, so show the end of long names
-                const display_name = if (friendly_name.len <= std.Progress.Node.max_name_len)
-                    friendly_name
-                else
-                    friendly_name[friendly_name.len - std.Progress.Node.max_name_len ..];
-                root_node.setName(display_name);
+            if (!matches) {
+                continue;
             }
+        }
 
-            test_index += 1;
+        const friendly_name = t.name;
 
-            current_test = friendly_name;
-            resetTestAllocator();
-            // Fresh born reactor per test, mirroring upstream's per-test
-            // io_instance reinit; the facade makes testing.io a writable var.
-            var test_io: TestIo = .{};
-            try test_io.init(gpa);
-            defer test_io.deinit();
-            std.testing.io = test_io.tio;
+        // Update progress
+        if (root_node.index != .none) {
+            root_node.setCompletedItems(test_index);
+            // Progress truncates long names, so show the end of long names
+            const display_name = if (friendly_name.len <= std.Progress.Node.max_name_len)
+                friendly_name
+            else
+                friendly_name[friendly_name.len - std.Progress.Node.max_name_len ..];
+            root_node.setName(display_name);
+        }
 
-            // Run per-test setup functions (e.g. the e2e health gate; tests that
-            // restart servers rely on this running again before the next test).
-            // They share this test's fresh io: same test boundary.
-            for (builtin.test_functions) |setup_t| {
-                if (isPerTestSetup(setup_t)) {
-                    setup_t.func() catch |err| {
-                        Printer.status(.fail, "\nper-test setup \"{s}\" failed: {}\n", .{ setup_t.name, err });
-                        setup_err = err;
-                        break;
-                    };
-                }
+        test_index += 1;
+
+        current_test = friendly_name;
+        resetTestAllocator();
+        // Fresh born reactor per test, mirroring upstream's per-test
+        // io_instance reinit; the facade makes testing.io a writable var.
+        var test_io: TestIo = .{};
+        test_io.init(gpa) catch |err| {
+            Printer.status(.fail, "\nio init failed: {}\n", .{err});
+            setup_err = err;
+            break;
+        };
+        defer test_io.deinit();
+        std.testing.io = test_io.tio;
+
+        // Run per-test setup functions (e.g. the e2e health gate; tests that
+        // restart servers rely on this running again before the next test).
+        // They share this test's fresh io: same test boundary.
+        for (builtin.test_functions) |setup_t| {
+            if (isPerTestSetup(setup_t)) {
+                setup_t.func() catch |err| {
+                    Printer.status(.fail, "\nper-test setup \"{s}\" failed: {}\n", .{ setup_t.name, err });
+                    setup_err = err;
+                    break;
+                };
             }
+        }
+        // A per-test setup failure stops the leg before the test body runs;
+        // the teardown below still runs (#160).
+        if (setup_err != null) break;
 
-            if (env.do_log_capture) {
-                log_buffer.clearRetainingCapacity();
-                log_capture.startCapture(io, &log_buffer.writer);
+        if (env.do_log_capture) {
+            log_buffer.clearRetainingCapacity();
+            log_capture.startCapture(io, &log_buffer.writer);
+        }
+
+        // Print test name before running (for debugging hangs)
+        switch (env.verbose) {
+            .naming => Printer.fmt("{s} .. ", .{friendly_name}),
+            .tracing => Printer.fmt("{s}\n", .{friendly_name}),
+            .off => {},
+        }
+
+        const result = t.func();
+
+        if (env.do_log_capture) {
+            log_capture.stopCapture(io);
+        }
+
+        current_test = null;
+
+        const ns_taken = slowest.endTiming(io, gpa, friendly_name);
+
+        const stats = born_io.networkStats(test_io.tio);
+        if (env.route_trace and (stats.threaded_connect != 0 or stats.threaded_read != 0 or stats.threaded_write != 0)) {
+            Printer.fmt("route trace: {s}: threaded connect={d} read={d} write={d}\n", .{ friendly_name, stats.threaded_connect, stats.threaded_read, stats.threaded_write });
+        }
+        const delegation = testRouteProof(stats, friendly_name);
+        totals.add(stats);
+        // test_io deinits via defer at iteration end; its internals allocate
+        // from gpa, so the per-test allocator verdict is independent.
+        const leaked = testAllocatorLeaked();
+        if (leaked) {
+            Printer.status(.fail, "\n{s}\n\"{s}\" - Memory Leak\n{s}\n", .{ BORDER, friendly_name, BORDER });
+        }
+        if (delegation) |reason| {
+            Printer.status(.fail, "\n{s}\n\"{s}\" - route proof: {s}\n{s}\n", .{ BORDER, friendly_name, reason, BORDER });
+        }
+        // A leaking or delegating test counts once, as a failure, never also
+        // as a pass or skip.
+        const runner_fail = leaked or delegation != null;
+
+        var fail_err: ?anyerror = null;
+        if (result) |_| {
+            if (runner_fail) {
+                status = .fail;
+                fail += 1;
+                failed_tests.append(gpa, friendly_name) catch {};
+            } else {
+                pass += 1;
             }
-
-            // Print test name before running (for debugging hangs)
-            switch (env.verbose) {
-                .naming => Printer.fmt("{s} .. ", .{friendly_name}),
-                .tracing => Printer.fmt("{s}\n", .{friendly_name}),
-                .off => {},
-            }
-
-            const result = t.func();
-
-            if (env.do_log_capture) {
-                log_capture.stopCapture(io);
-            }
-
-            current_test = null;
-
-            const ns_taken = slowest.endTiming(io, gpa, friendly_name);
-
-            const stats = born_io.networkStats(test_io.tio);
-            if (env.route_trace and (stats.threaded_connect != 0 or stats.threaded_read != 0 or stats.threaded_write != 0)) {
-                Printer.fmt("route trace: {s}: threaded connect={d} read={d} write={d}\n", .{ friendly_name, stats.threaded_connect, stats.threaded_read, stats.threaded_write });
-            }
-            const delegation = testRouteProof(stats, friendly_name);
-            totals.add(stats);
-            // test_io deinits via defer at iteration end; its internals allocate
-            // from gpa, so the per-test allocator verdict is independent.
-            const leaked = testAllocatorLeaked();
-            if (leaked) {
-                Printer.status(.fail, "\n{s}\n\"{s}\" - Memory Leak\n{s}\n", .{ BORDER, friendly_name, BORDER });
-            }
-            if (delegation) |reason| {
-                Printer.status(.fail, "\n{s}\n\"{s}\" - route proof: {s}\n{s}\n", .{ BORDER, friendly_name, reason, BORDER });
-            }
-            // A leaking or delegating test counts once, as a failure, never also
-            // as a pass or skip.
-            const runner_fail = leaked or delegation != null;
-
-            var fail_err: ?anyerror = null;
-            if (result) |_| {
+        } else |err| switch (err) {
+            error.SkipZigTest => {
                 if (runner_fail) {
                     status = .fail;
                     fail += 1;
                     failed_tests.append(gpa, friendly_name) catch {};
                 } else {
-                    pass += 1;
+                    skip += 1;
+                    status = .skip;
                 }
-            } else |err| switch (err) {
-                error.SkipZigTest => {
-                    if (runner_fail) {
-                        status = .fail;
-                        fail += 1;
-                        failed_tests.append(gpa, friendly_name) catch {};
-                    } else {
-                        skip += 1;
-                        status = .skip;
-                    }
-                },
-                else => {
-                    status = .fail;
-                    fail += 1;
-                    fail_err = err;
-                    failed_tests.append(gpa, friendly_name) catch {};
-                },
+            },
+            else => {
+                status = .fail;
+                fail += 1;
+                fail_err = err;
+                failed_tests.append(gpa, friendly_name) catch {};
+            },
+        }
+
+        const ms = @as(f64, @floatFromInt(ns_taken)) / 1_000_000.0;
+        const status_str = switch (status) {
+            .pass => "OK",
+            .fail => "FAIL",
+            .skip => "SKIP",
+            .text => "",
+        };
+        switch (env.verbose) {
+            .naming => {
+                Printer.status(status, "{s}", .{status_str});
+                Printer.fmt(" ({d:.2}ms)\n", .{ms});
+            },
+            .tracing => {
+                Printer.fmt("  ", .{});
+                Printer.status(status, "{s}", .{status_str});
+                Printer.fmt(" ({d:.2}ms)\n", .{ms});
+            },
+            .off => {},
+        }
+
+        // Print error details for failures (in non-verbose mode, progress will show above this)
+        if (fail_err) |err| {
+            Printer.fmt("{s}\n", .{BORDER});
+            Printer.status(.fail, "\"{s}\" - {s}\n", .{ friendly_name, @errorName(err) });
+
+            // Print captured logs for failed tests
+            if (log_buffer.written().len > 0) {
+                Printer.fmt("Test output:\n{s}", .{log_buffer.written()});
             }
 
-            const ms = @as(f64, @floatFromInt(ns_taken)) / 1_000_000.0;
-            const status_str = switch (status) {
-                .pass => "OK",
-                .fail => "FAIL",
-                .skip => "SKIP",
-                .text => "",
-            };
-            switch (env.verbose) {
-                .naming => {
-                    Printer.status(status, "{s}", .{status_str});
-                    Printer.fmt(" ({d:.2}ms)\n", .{ms});
-                },
-                .tracing => {
-                    Printer.fmt("  ", .{});
-                    Printer.status(status, "{s}", .{status_str});
-                    Printer.fmt(" ({d:.2}ms)\n", .{ms});
-                },
-                .off => {},
+            Printer.fmt("{s}\n", .{BORDER});
+            if (@errorReturnTrace()) |trace| {
+                std.debug.dumpErrorReturnTrace(trace);
             }
-
-            // Print error details for failures (in non-verbose mode, progress will show above this)
-            if (fail_err) |err| {
-                Printer.fmt("{s}\n", .{BORDER});
-                Printer.status(.fail, "\"{s}\" - {s}\n", .{ friendly_name, @errorName(err) });
-
-                // Print captured logs for failed tests
-                if (log_buffer.written().len > 0) {
-                    Printer.fmt("Test output:\n{s}", .{log_buffer.written()});
-                }
-
-                Printer.fmt("{s}\n", .{BORDER});
-                if (@errorReturnTrace()) |trace| {
-                    std.debug.dumpErrorReturnTrace(trace);
-                }
-                if (env.fail_first) {
-                    break;
-                }
+            if (env.fail_first) {
+                break;
             }
         }
     }
@@ -536,9 +545,7 @@ pub fn main(init: std.process.Init) !void {
         root_node.end();
     }
 
-    // Setup failed above: the global teardown ran, so the cluster is down
-    // and the suite lock is released. Report the original error; no summary
-    // follows, matching the abort output (#160).
+    // Setup failed: the teardown above ran; report the original error.
     if (setup_err) |err| {
         return err;
     }
