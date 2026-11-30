@@ -675,6 +675,13 @@ connect-deadline timer-arm refusals, slot-table growth failures, process
 arm/flush refusals) are latched and readable via `born_io.loopError(io)`.
 The machinery is documented in `src/io/shim.zig`.
 
+**One loop thread is the instance's scaling ceiling (#164).** That loop
+thread drives every born-routed op, so a single instance's throughput does
+not scale across cores, and one preempted loop thread delays every
+born-routed op in the process. Multi-core servers use the core directly,
+one `EvPort` per thread with descriptors partitioned (the thread-per-core
+pattern in `examples/thread_per_core.zig`).
+
 **Loop threads and blocking calls.** A Born-native loop driver marks its
 loop thread at start and clears the mark at exit (`born.loop_thread.mark()`
 / `born.loop_thread.unmark()`; `born.loop_thread.isMarked()`
