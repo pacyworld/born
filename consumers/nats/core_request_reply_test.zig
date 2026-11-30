@@ -26,7 +26,7 @@ const log = std.log.default;
 const diag159 = struct {
     var t0_ns: std.atomic.Value(u64) = .init(0);
     var send_count: std.atomic.Value(u32) = .init(0);
-    var sends: [8]u64 = .fill(0);
+    var sends: [8]u64 = .{ 0, 0, 0, 0, 0, 0, 0, 0 };
 
     fn arm(io: std.Io) void {
         send_count.store(0, .monotonic);
@@ -53,22 +53,17 @@ const diag159 = struct {
 
     fn report(label: []const u8, result: anytype, elapsed_ms: u64) void {
         const n = send_count.load(.acquire);
-        switch (result) {
-            |.MessageList => |messages| {
-                std.debug.print("diag159 {s}: route={s} returned {d} replies after {d}ms; responder sends:", .{
-                    label, route159(), messages.len, elapsed_ms,
-                });
-                for (0..n) |i| std.debug.print(" reply-{d}=+{d}ms", .{ i, sends[i] / std.time.ns_per_ms });
-                std.debug.print("\n", .{});
-            },
-            else => |err| {
-                std.debug.print("diag159 {s}: route={s} error.{s} after {d}ms (0 replies); responder sends:", .{
-                    label, route159(), @errorName(err), elapsed_ms,
-                });
-                for (0..n) |i| std.debug.print(" reply-{d}=+{d}ms", .{ i, sends[i] / std.time.ns_per_ms });
-                std.debug.print("\n", .{});
-            },
+        if (result) |messages| {
+            std.debug.print("diag159 {s}: route={s} returned {d} replies after {d}ms; responder sends:", .{
+                label, route159(), messages.len, elapsed_ms,
+            });
+        } else |err| {
+            std.debug.print("diag159 {s}: route={s} error.{s} after {d}ms (0 replies); responder sends:", .{
+                label, route159(), @errorName(err), elapsed_ms,
+            });
         }
+        for (0..n) |i| std.debug.print(" reply-{d}=+{d}ms", .{ i, sends[i] / std.time.ns_per_ms });
+        std.debug.print("\n", .{});
     }
 };
 
@@ -362,7 +357,7 @@ test "requestMany with timeout collecting all" {
     // Request with no max, should collect all 3 and timeout
     const many = conn.requestMany("test.many.all", "get all", .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } }, .{});
     const t1 = std.Io.Timestamp.now(io, .awake);
-    const elapsed_ms: u64 = @intCast((t1.nanoseconds - t0.nanoseconds) / std.time.ns_per_ms);
+    const elapsed_ms: u64 = @intCast(@divTrunc(t1.nanoseconds - t0.nanoseconds, std.time.ns_per_ms));
     diag159.report("collect-all", many, elapsed_ms);
 
     var messages = try many;
@@ -495,7 +490,7 @@ test "requestMany with stall timeout" {
     // Request with 100ms stall timeout - should get only first 2 responses
     const many = conn.requestMany("test.stall", "get with stall", .{ .duration = .{ .raw = .fromSeconds(1), .clock = .awake } }, .{ .stall = .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } } });
     const t1 = std.Io.Timestamp.now(io, .awake);
-    const elapsed_ms: u64 = @intCast((t1.nanoseconds - t0.nanoseconds) / std.time.ns_per_ms);
+    const elapsed_ms: u64 = @intCast(@divTrunc(t1.nanoseconds - t0.nanoseconds, std.time.ns_per_ms));
     diag159.report("stall", many, elapsed_ms);
 
     var messages = try many;
