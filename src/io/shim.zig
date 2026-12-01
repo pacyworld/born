@@ -63,12 +63,14 @@
 //!   `loopError(io)`. After `wait_fail_limit` consecutive wait failures the
 //!   loop retires everything and exits; later submits are rejected.
 //! - Scaling (#164): the one loop thread per instance drives every
-//!   born-routed socket and process op, so a single instance's throughput
-//!   does not scale across cores, and one preempted loop thread delays
-//!   every born-routed op in the process. Multi-core servers use the core
-//!   directly, one `EvPort` per thread with descriptors partitioned (the
-//!   thread-per-core pattern in `examples/thread_per_core.zig`); one port
-//!   and one instance per core is the intended deployment.
+//!   born-routed socket and process op on that instance, so a single
+//!   instance does not scale across cores, and a preempted loop thread
+//!   delays every op on its instance. Scale with one instance per core
+//!   (the intended deployment: one port and one instance per core), or use
+//!   the core directly, one `EvPort` per thread with descriptors
+//!   partitioned (the thread-per-core pattern in
+//!   `examples/thread_per_core.zig`), when per-core descriptor ownership is
+//!   needed. A multi-loop instance is scheduled after v0.3.0.
 //!
 //! ## Process route
 //!

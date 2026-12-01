@@ -79,13 +79,13 @@
   capability route that is not yet implemented is rejected at construction
   with `error.CapabilityUnsupported`, never silently delegated.
 - Single loop thread (#164): each shim `Io` instance runs one loop thread
-  that drives every born-routed socket and process op. The instance's
-  throughput does not scale across cores, and one preempted loop thread
-  delays every born-routed op in the process. Multi-core servers use the
-  core directly, one `EvPort` per thread with descriptors partitioned
-  (`examples/thread_per_core.zig`); one instance per core is the intended
-  shape. The multi-loop shim is scheduled after v0.3.0 and is not
-  implemented in 0.3.0.
+  that drives every born-routed socket and process op on that instance.
+  One instance does not scale across cores, and a preempted loop thread
+  delays every op on its instance. Scale with one instance per core (the
+  intended shape), or use the core directly, one `EvPort` per thread with
+  descriptors partitioned (`examples/thread_per_core.zig`), when per-core
+  descriptor ownership is needed. A multi-loop instance is scheduled after
+  v0.3.0 and is not implemented in 0.3.0.
 - Removal is `git rm -r src/io` plus the conditional export lines in
   `build.zig`; nothing in the core depends on the shim.
 
