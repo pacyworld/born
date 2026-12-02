@@ -53,7 +53,8 @@ test "tests:beforeEach" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    try utils.waitForHealthyServices(allocator, .fromSeconds(10));
+    // 30 s: cold nats-server starts under CPU load can exceed 10 s (#163).
+    try utils.waitForHealthyServices(allocator, .fromSeconds(30));
 }
 
 test "tests:beforeAll" {
