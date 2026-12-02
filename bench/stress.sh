@@ -17,6 +17,11 @@
 # bound is a hang, recorded as its own failure class (rc=124, counted in
 # failed and tallied as hangs=N) instead of wedging the whole stress run.
 # timeout(1) is in FreeBSD base and GNU coreutils; gtimeout is accepted.
+#
+# SIGINT/SIGTERM stop the run promptly: the in-flight suite run, the hogs and
+# the temp dir are cleaned up and the script exits 130/143. The suite runs in
+# the background of a wait so the trap fires at once instead of after the
+# current run; timeout(1) forwards the cleanup kill to the suite.
 set -eu
 
 bin=$1
@@ -56,21 +61,30 @@ while [ "$i" -lt "$hogs" ]; do
     pids="$pids $!"
     i=$((i + 1))
 done
+child=
 cleanup() {
+    if [ -n "$child" ]; then kill "$child" 2>/dev/null || true; fi
     for p in $pids; do kill "$p" 2>/dev/null || true; done
     rm -rf "$tmp"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'echo "stress: interrupted (SIGINT), stopping" >&2; exit 130' INT
+trap 'echo "stress: interrupted (SIGTERM), stopping" >&2; exit 143' TERM
 
 echo "stress: starting runs=$runs hogs=$hogs run_timeout=${run_timeout}s loadavg=[$(loadavg)] bin=$bin"
 fail=0
 hangs=0
 run=1
 while [ "$run" -le "$runs" ]; do
-    if "$timeout_bin" -k 10 "$run_timeout" "$bin" >"$tmp/run.log" 2>&1; then
-        :
+    "$timeout_bin" -k 10 "$run_timeout" "$bin" >"$tmp/run.log" 2>&1 &
+    child=$!
+    if wait "$child"; then
+        rc=0
     else
         rc=$?
+    fi
+    child=
+    if [ "$rc" -ne 0 ]; then
         fail=$((fail + 1))
         if [ "$rc" -eq 124 ]; then
             hangs=$((hangs + 1))
