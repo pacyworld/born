@@ -167,3 +167,30 @@ the same CPUs (0-5), so wake coalescing varies run to run. The median stayed
 under the old 5.0 bound but with only 0.155 headroom, so a busier host could
 push the median over it with no code change; the wake bound is therefore raised
 to 5.6 (review 424). Losing EVFILT_USER still regresses wake to ~8 and trips it.
+
+## v0.3.0 release cut (master b5c1625, CI runner, truss)
+
+Bench workflow dispatch, born run #879, commit `b5c1625` (the 0.3.0 cut).
+Master `7aa29b1` differs from it under `src/` only in a doc comment
+(`src/io/shim.zig`), so these numbers stand for the tag. Host: FreeBSD
+15.1-RELEASE-p5 amd64 CI runner, 6 CPUs (`ncpu < 12` pinning: server CPU 0,
+clients CPUs 0-5), Zig 0.15.2 ReleaseSafe, `SYSCALLS=truss`, 5 reps,
+2026-11-30. The quiet-host guard passed: load1 1.83 (<= 0.5*6 = 3.00), ip
+netisr queue Len 0, QDrops delta 0. `bench/regress.sh` reports all fifteen
+metrics within thresholds.
+
+| Scenario | req/s | p50 us | p99 us | p99.9 us | syscalls/req (truss) |
+|---|---|---|---|---|---|
+| echo1 | 53820 (51620-54500) | 17 (16.8-17.1) | 38.1 (37.6-42) | 67 (61.1-71.2) | 3.003 (3.003-3.003) |
+| echo16 | 194700 (172300-196200) | 79.1 (77.9-80.3) | 126 (118.7-199.8) | 175.5 (157.6-219.7) | 2.068 (2.067-2.068) |
+| storm16 | 50820 (50140-51030) | 300.7 (299.6-301.2) | 434.9 (399.7-455.7) | 554.5 (547.9-722) | 5.132 (5.131-5.132) |
+| bulk4 | 598 (595-602) | 6606 (6520-6634) | 8365 (7966-8822) | 10740 (10560-245000) | 5.578 (5.561-5.584) |
+| wake | 182000 (175400-183100) | 4.7 (4.7-4.9) | 10.4 (10.1-11.6) | 19.9 (19-21) | 4.99 (4.468-5.225) |
+
+Syscalls/req for echo1, echo16, storm16 and bulk4 is deterministic and within
+0.05 of the CI re-verification above (run #156: 3.005, 2.068, 5.132, 5.621).
+wake is still not deterministic on this host: median 4.99, reps 4.468-5.225
+(run #156: 4.845, reps 4.554-5.044). Its highest rep sits 0.375 under the 5.6
+bound, and the median 0.61 under it. Latency matches run #156 on the same
+runner (echo1 p50 17 us vs 17.8, wake p50 4.7 us in both). The thresholds are
+unchanged.
