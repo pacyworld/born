@@ -6,7 +6,7 @@ This is a source critique of Zig 0.16.0, Zig 0.17.1, and the Born reactor at the
 
 - `U16`: [Zig 0.16.0 `lib/std`](https://codeberg.org/ziglang/zig/src/tag/0.16.0/lib/std). `U16/...` citations are relative to that directory.
 - `U17`: [Zig 0.17.1 `lib/std`](https://codeberg.org/ziglang/zig/src/tag/0.17.1/lib/std). `U17/...` citations are relative to that directory.
-- `Born`: [commit `36677d7c61a3451d3beb5dbbd950dc05f36ca28e`](https://pacyworld.dev/pacyworld/born/commit/36677d7c61a3451d3beb5dbbd950dc05f36ca28e). Born citations below are `src/...` paths relative to that commit.
+- `Born`: [commit `36677d7c61a3451d3beb5dbbd950dc05f36ca28e`](https://pacyworld.dev/buenapp/born/commit/36677d7c61a3451d3beb5dbbd950dc05f36ca28e). Born citations below are `src/...` paths relative to that commit.
 
 Two source facts should guide the adapter design and shim terminology:
 
