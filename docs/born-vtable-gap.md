@@ -26,7 +26,7 @@ vtable field.
 - **Zig 0.16.0**: [upstream `lib/std`](https://codeberg.org/ziglang/zig/src/tag/0.16.0/lib/std).
   **I16** is `Io.zig` and **K16** is `Io/Kqueue.zig`. Citations are relative to
   that tag's `lib/std` tree.
-- **Born**: [commit `36677d7c61a3451d3beb5dbbd950dc05f36ca28e`](https://pacyworld.dev/pacyworld/born/commit/36677d7c61a3451d3beb5dbbd950dc05f36ca28e).
+- **Born**: [commit `36677d7c61a3451d3beb5dbbd950dc05f36ca28e`](https://pacyworld.dev/buenapp/born/commit/36677d7c61a3451d3beb5dbbd950dc05f36ca28e).
   Born citations below are repository-relative paths at this commit.
 
 In signatures, `U` means `?*anyopaque`, `A` means `std.mem.Alignment`,
