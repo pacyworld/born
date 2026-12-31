@@ -148,7 +148,7 @@ tarball, verified against a pinned SHA-256 and cached under
   `download-artifact@v4`. GitHub's `actions/upload-artifact@v4` refuses
   this Forgejo (16.0.5) as GHES; `@v3` works but runs on a retired Node.
 
-To cite CI evidence, link the job: `https://pacyworld.dev/pacyworld/born/actions/runs/<run number>`
+To cite CI evidence, link the job: `https://pacyworld.dev/buenapp/born/actions/runs/<run number>`
 (the number shown in the web UI, not the API id), with its summary line.
 
 ### Consumers CI (`.forgejo/workflows/consumers.yml`)
